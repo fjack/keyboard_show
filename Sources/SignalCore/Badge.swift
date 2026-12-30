@@ -33,11 +33,12 @@ public enum Issue: String, Codable, Sendable {
     }
 }
 public enum Reading: Equatable, Sendable {
-    case clear, active, unknown(Issue), closed, disabled
+    case clear, active, syncing, unknown(Issue), closed, disabled
     public func label(_ origin:Origin)->String {
         switch self {
         case .clear: return origin == .codex ? "无待处理" : "无角标"
         case .active: return origin == .codex ? "等待处理" : "有未读"
+        case .syncing: return "等待同步"
         case .unknown(let reason): return reason.title
         case .closed: return "未运行"
         case .disabled: return "未启用"
@@ -47,6 +48,7 @@ public enum Reading: Equatable, Sendable {
         switch self {
         case .clear: return "clear"
         case .active: return "active"
+        case .syncing: return "syncing"
         case .unknown(let reason):return "unknown.\(reason.rawValue)"
         case .closed:return "closed"
         case .disabled:return "disabled"

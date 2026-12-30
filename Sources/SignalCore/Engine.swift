@@ -8,7 +8,7 @@ public struct Detector:Equatable,Sendable {
     public mutating func accept(_ value:Reading,at now:Date) {
         reading=value
         switch value {
-        case .active,.clear:
+        case .active,.clear,.syncing:
             lastSuccess=now
             active=value == .active
         case .unknown:
@@ -32,7 +32,7 @@ public struct SignalState: Sendable {
     public var active:Set<Origin>{Set(sources.compactMap{$0.value.active ? $0.key : nil})}
     public var running: Set<Origin> {
         Set(sources.compactMap { key, source in
-            source.reading == .active || source.reading == .clear ? key : nil
+            source.reading == .active || source.reading == .clear || source.reading == .syncing ? key : nil
         })
     }
 }

@@ -68,7 +68,7 @@ public struct Statistics: Sendable {
             switch v {
             case .unknown: unavailable[o,default:0] += 1
             case .disabled, .closed: known[o] = nil
-            case .active, .clear:
+            case .active, .clear, .syncing:
                 if let old = known[o], old != (v == .active) { changes[o,default:0] += 1 }
                 known[o] = v == .active
             }

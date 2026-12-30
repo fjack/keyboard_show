@@ -146,6 +146,7 @@ struct RuleRow:View {
     var dot:Color {
         switch status {
         case .active: return .good
+        case .syncing: return .action
         case .unknown: return .amber
         default: return Color(0xABB7C5)
         }
@@ -160,6 +161,7 @@ struct RuleRow:View {
     // last confirmed keyboard drawing carry the actual transport information.
     var lightingLabel: String? {
         guard rule.enabled else { return nil }
+        if status == .syncing { return "暂停闪烁" }
         guard status == .active || status == .clear else { return nil }
         if status == .clear { return model.draft.idleDark ? "待机熄灭" : "待机常亮" }
         return model.draft.base == .white ? "键盘闪白" : "闪烁 " + model.draft.base.hex
@@ -199,7 +201,8 @@ struct RuleRow:View {
                         }
                     }
                 }.frame(width:110,alignment:.leading)
-                    .help(model.readings.sources[origin]?.lastSuccess.map { "最近成功检查 " + ShowModel.time($0) } ?? "尚无成功记录")
+                    .help(status == .syncing ? "Codex 压缩上下文时收到了新输入。等待答复记录同步，若仍有待答提问将恢复闪烁。" :
+                        model.readings.sources[origin]?.lastSuccess.map { "最近成功检查 " + ShowModel.time($0) } ?? "尚无成功记录")
             }
             KeyMenu(model:model,origin:origin).disabled(model.locked).frame(width:182,alignment:.leading)
             if let key = LaunchKey.allCases.first(where:{$0.position == rule.position}) {
