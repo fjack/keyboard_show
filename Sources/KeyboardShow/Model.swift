@@ -58,6 +58,7 @@ private final class ValidationLog {
     @Published private(set) var phase: SessionState = .preview
     @Published private(set) var session: LightingSession?
     @Published private(set) var lastReceipt: Receipt?
+    @Published private(set) var legacyPending = false
     @Published private(set) var action: DeviceEvent.Action?
     @Published private(set) var hardwareError: DeviceProblem?
     @Published private(set) var connected = false
@@ -98,7 +99,7 @@ private final class ValidationLog {
         set { if columnPreview.levels != newValue { columnPreview.levels = newValue } }
     }
     var liveImage: BoardImage? {
-        guard !simulation, !dirty, phase == .running, !screenOnly else { return nil }
+        guard !simulation, !dirty, phase == .running, !screenOnly, session?.confirmed.isReminder == true else { return nil }
         return session?.confirmed
     }
     private var loggedPulses = 0
@@ -109,10 +110,14 @@ private final class ValidationLog {
     private var nextUSB = Date.distantPast
     private var lastNotice = Date.distantPast
     private var sleep = false
+    private var screenLocked = false
+    private var lockScreenVisible:Bool {
+        (CGSessionCopyCurrentDictionary() as? [String:Any])?["CGSSessionScreenIsLocked"] as? Bool == true
+    }
     private var polling = false
     private var preferenceError = false
     private var screenOnly: Bool
-    private var done: ((Bool)->Void)?
+    private var done: (()->Void)?
     private var submittedAt:TimeInterval?
     private var lastChangeDelay: Double?
     private var longestDelay: Double = 0
@@ -123,8 +128,8 @@ private final class ValidationLog {
     var preview: Frame { Frame(draft,active:simulation ? simulated : currentSources,simulated:simulation || testing != nil) }
     var locked: Bool { phase == .recovery || stopping || action == .start || testing != nil }
     var canTest: Bool {
-        phase == .running && !dirty && !stopping && !secure && hardwareError == nil &&
-        session?.confirmed.light.first == 19 && !simulation
+        phase == .running && !dirty && !stopping && !screenLocked && hardwareError == nil &&
+        session?.confirmed.isReminder == true && !simulation
     }
     var snapshot: Bool { screenOnly }
     private var currentSources:Set<Origin> {
@@ -138,14 +143,24 @@ private final class ValidationLog {
         return ["左列","中列","右列","全部三列"][testing] + "试灯中"
     }
     var canStart: Bool {
-        connected && action == nil && !secure && !dirty && !preferenceError && !config.enabled.isEmpty &&
+        connected && action == nil && !screenLocked && !dirty && !preferenceError && !config.enabled.isEmpty &&
         phase == .preview && !locked && config.valid && !simulation && hardwareError == nil
     }
+    var waitingForLightAccess:Bool {
+        phase == .preview && shouldConnect && hardwareError == .secure
+    }
+    // A pending change to the saved mode must wait. The current LED mode
+    // can still render all temporary samples while the keyboard is protected.
+    var waitingForInputEnd:Bool {
+        guard secure, let session else { return false }
+        return session.confirmed.light != Frame(config,active:[]).light
+    }
     var statusTitle: String {
-        if phase == .recovery { return "等待恢复" }
-        if stopping { return "正在恢复" }
+        if phase == .recovery { return "旧版记录" }
+        if stopping { return "正在关闭" }
+        if hardwareError == .secure { return "灯光受限" }
         if phase == .running {
-            if secure { return "安全输入" }
+            if waitingForInputEnd { return "等待切换" }
             if testing != nil { return testText }
             if hardwareError != nil { return "等待设备" }
             if action == .apply { return "正在同步" }
@@ -155,20 +170,22 @@ private final class ValidationLog {
         return "仅预览"
     }
     var deviceTitle:String {
-        if secure { return "等待系统结束安全输入" }
         if let hardwareError { return hardwareError.label }
         if verified { return "MK870 · 1056 · 2.01" }
         return connected ? "已检测到 USB 键盘" : "正在检测设备"
     }
     var shortInfo:String {
         if phase == .recovery {
-            if session?.intent?.light.first == 19 {
-                return "灯光切换未确认。若灯全灭，请重新插回原 USB 接口，再点「核对并恢复」。"
-            }
-            return hardwareError?.label ?? "有未完成的恢复记录"
+            return hardwareError?.label ?? "检测到旧版未完成的接管记录"
+        }
+        if hardwareError == .secure && (phase == .running || shouldConnect) {
+            return "系统暂不允许访问灯光，安全输入结束后自动重试。菜单栏仍显示提醒。"
         }
         if let hardwareError { return hardwareError.label }
-        if secure { return "安全输入结束后自动重新核对键盘" }
+        if waitingForInputEnd { return "安全输入结束后自动切换灯光模式" }
+        if secure && shortcuts.preferences.enabled {
+            return "安全输入期间暂停按键启动，结束后自动恢复"
+        }
         if testing != nil { return testText + "，结束后自动跟随真实提醒" }
         if let session {
             let counts = "本次灯图保存 \(session.pictures) 次  ·  模式设置 \(session.modes) 次"
@@ -197,14 +214,13 @@ private final class ValidationLog {
         do { config = try store.preferences(migrate:true); draft = config }
         catch { preferenceError = true; alertMessage = "偏好文件无法读取。请检查设置并重新应用。"; config.rules.keys.forEach{config.rules[$0]?.enabled = false} }
         do {
-            session = try store.session()
-            if session != nil { phase = .recovery; hardwareError = .pending }
-            lastReceipt = try store.previous()
+            legacyPending = try store.legacySession() != nil
+            if legacyPending { phase = .recovery; hardwareError = .pending }
         } catch { phase = .recovery; hardwareError = .backup }
         reconnect = (try? store.reconnect()) ?? false
         shouldConnect = reconnect && phase == .preview && !preferenceError
         refreshLogin()
-        audit("launch version=\(AppVersion.display) phase=\(phase) pending=\(session != nil) dark_standby=\(config.darkStandby)")
+        audit("launch version=\(AppVersion.display) phase=\(phase) pending=\(legacyPending) dark_standby=\(config.darkStandby)")
     }
     static let formatter: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f
@@ -233,7 +249,7 @@ private final class ValidationLog {
     }
     func wake() {
         sleep = false
-        shortcuts.wake()
+        if !lockScreenVisible { shortcuts.wake() }
         requireMonitor = phase == .running
         effects.invalidate()
         refresh()
@@ -248,36 +264,52 @@ private final class ValidationLog {
     }
     private func tick() {
         guard !sleep, !screenOnly else { return }
-        let at = Date()
-        if !notice.isEmpty && at.timeIntervalSince(lastNotice) > 5 { notice = "" }
-        let blocked = ks_secure() != 0
-        shortcuts.check(secure:blocked)
-        if secure != blocked {
-            secure = blocked
-            audit("secure=\(secure)")
-            if secure { cancelPulseTimer(); endTest() }
-            else {
+        if !notice.isEmpty && Date().timeIntervalSince(lastNotice) > 5 { notice = "" }
+        let lockedNow = lockScreenVisible
+        if screenLocked != lockedNow {
+            screenLocked = lockedNow
+            if lockedNow {
+                cancelPulseTimer()
+                endTest()
+                shortcuts.suspend()
+            } else {
+                shortcuts.wake()
                 requireMonitor = phase == .running
                 effects.invalidate()
                 nextUSB = .distantPast
                 refresh()
             }
+        }
+        guard !screenLocked else { return }
+        let blocked = ks_secure() != 0
+        shortcuts.check(secure:blocked)
+        if secure != blocked {
+            secure = blocked
+            audit("secure=\(secure)")
+            if !secure {
+                nextUSB = .distantPast
+                if hardwareError == .secure { lastCheck = .distantPast }
+                refresh()
+            }
             updateBar?()
         }
+        // Unlock/secure transitions above may have advanced refreshAfter.
+        // Timestamp the sample after them so the first new result is usable.
+        let at = Date()
         if !polling && (at.timeIntervalSince(lastPoll) >= 2.75 || at < lastPoll) {
             polling = true
             lastPoll = at
             let enabled = config.enabled
             let running = readings.running.intersection(enabled)
-            let watchIdentity = phase == .running && !secure && !stopping
+            let watchIdentity = phase == .running && !stopping
             sampling.async { [weak self] in
                 let sample = autoreleasepool { Sample.collect(enabled, previouslyRunning:running) }
                 let identity = watchIdentity ? (try? MK870.registryIdentity()) : nil
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.polling = false
-                    guard enabled == self.config.enabled, at >= self.refreshAfter, !self.sleep else { return }
-                    if watchIdentity, self.phase == .running, !self.secure, !self.stopping,
+                    guard enabled == self.config.enabled, at >= self.refreshAfter, !self.sleep, !self.screenLocked else { return }
+                    if watchIdentity, self.phase == .running, !self.stopping,
                        self.registry != identity, self.action == nil, !self.requireMonitor {
                         self.cancelPulseTimer()
                         self.requireMonitor = true
@@ -288,9 +320,13 @@ private final class ValidationLog {
                 }
             }
         }
+        // The OS, not the input state alone, determines whether the lighting
+        // feature report is available. After a denial, wait for protection to
+        // end without polling USB. The source and menu indicators stay live.
+        if secure && hardwareError == .secure && !stopping {return}
         if phase == .running, session != nil {
-            guard action == nil, !secure, at >= nextUSB else { return }
-            if stopping { submit(.restore); return }
+            guard action == nil, at >= nextUSB else { return }
+            if stopping { stopWhenReady(); return }
             if requireMonitor { submit(.monitor); return }
             guard let last = stats.last, last >= refreshAfter, at.timeIntervalSince(last) <= 6 else { return }
             let up = ProcessInfo.processInfo.systemUptime
@@ -300,13 +336,13 @@ private final class ValidationLog {
                 else if testing != stage { testing = stage; audit("test_column=\(stage)") }
             }
             project(at:up)
-            if let frame = frames.begin(at:up,allowed:true) {
+            if let frame = frames.begin(at:up,allowed:!waitingForInputEnd) {
                 submit(.apply,frame:frame)
             } else if at.timeIntervalSince(lastCheck) >= 60 && !sending && testing == nil &&
                        (lastPulseLevels == nil || lastPulseLevels == effects.idleLevels || at.timeIntervalSince(lastCheck) >= 63) {
                 submit(.monitor)
             } else { pump() }
-        } else if phase == .preview, action == nil, !secure {
+        } else if phase == .preview, action == nil {
             if shouldConnect && canStart && at >= nextUSB { submit(.start) }
             else if at.timeIntervalSince(lastCheck) >= (shouldConnect ? 4 : 30) { submit(.inventory) }
         }
@@ -314,14 +350,14 @@ private final class ValidationLog {
 
     private func project(at up:TimeInterval) {
         guard phase == .running, !stopping else { return }
-        var cfg = config
+        var cfg = config.forDisplay(confirmed:session?.confirmed,secureInput:secure)
         if testing != nil { for o in Origin.allCases { cfg.rules[o]?.enabled = true } }
         effects.update(cfg,active:currentSources)
         guard let target = effects.target else { return }
         if frames.desired?.light != target.light {
             frames.update(target,at:up)
             DispatchQueue.main.asyncAfter(deadline:.now()+1.02) { [weak self] in
-                guard let self, self.phase == .running, !self.sleep else { return }
+                guard let self, self.phase == .running, !self.sleep, !self.screenLocked else { return }
                 self.tick()
             }
         }
@@ -336,9 +372,10 @@ private final class ValidationLog {
     // and a completed sample from the previous state cannot re-arm that state.
     private func pump() {
         cancelPulseTimer()
-        guard !screenOnly, !sending, !sleep, !stopping, !secure, !requireMonitor, phase == .running,
+        guard !screenOnly, !sending, !sleep, !screenLocked, !stopping, !requireMonitor, phase == .running,
               Date() >= nextUSB, action == nil, hardwareError == nil, let session,
-              session.intent == nil, let target = effects.target,
+              let sampled = stats.last, sampled >= refreshAfter,
+              let target = effects.target,
               target.light == session.confirmed.light else { return }
         let up = ProcessInfo.processInfo.systemUptime
         guard let levels = effects.next(at:up,confirmed:session.confirmed) else {
@@ -353,6 +390,7 @@ private final class ValidationLog {
             }
             return
         }
+        guard !lockScreenVisible else {return}
         sending = true
         let revision = effects.revision
         let device = hardware
@@ -375,8 +413,8 @@ private final class ValidationLog {
                         self.nextUSB = Date().addingTimeInterval(2)
                         self.refresh()
                     } else {
-                        self.phase = .recovery
-                        self.waiting = false
+                        self.stopping = true
+                        self.stopWhenReady()
                     }
                     self.updateBar?()
                     return
@@ -454,33 +492,60 @@ private final class ValidationLog {
         if cmd != .inventory || previousProblem != event.problem {
             audit("action=\(cmd.rawValue) result=\(event.problem?.rawValue ?? "ok") changed=\(event.changed) verified=\(event.verified) used=\(event.session?.used ?? event.receipt?.used ?? 0) duration_ms=\(Int(event.duration*1000))")
         }
+        if cmd == .stop {
+            let issue = event.problem ?? hardwareError
+            resetLink()
+            lastReceipt = event.receipt
+            if event.changed { pulseCount += 1 }
+            if let issue {
+                verified = false
+                if issue == .external {
+                    hardwareError = nil
+                    remember(false)
+                    feedback("已保留手动选择的灯效，可重新开启联动")
+                } else {
+                    hardwareError = issue
+                    if issue == .offline || issue == .ambiguous { connected = false }
+                    feedback("已停止联动，未更改键盘模式")
+                }
+            } else {
+                feedback("已关闭联动，键盘保留待机灯光")
+            }
+            updateBar?()
+            completeExit()
+            return
+        }
         if let issue = event.problem {
             hardwareError = issue
             verified = false
             if issue == .ambiguous || issue == .offline || issue == .unsupported { connected = false }
-            if let cached = event.session { session = cached }
-            if phase == .running && issue == .secure { secure = true }
+            if issue == .secure { nextUSB = time.addingTimeInterval(2) }
             if cmd == .apply { frames.deferWrite() }
-            if cmd == .start && !issue.temporary { shouldConnect = false }
-            if cmd == .start && issue.temporary { nextUSB = time.addingTimeInterval(3) }
-            if phase == .running && issue.temporary && done == nil {
-                endTest()
-                requireMonitor = !stopping
-                nextUSB = time.addingTimeInterval(2)
-                refresh()
-
-            } else if session != nil {
-                endTest()
-                phase = .recovery
+            if cmd == .start {
+                if issue == .secure && !stopping && done == nil {shouldConnect = true}
                 stopping = false
-                waiting = false
-                audit("suspended issue=\(issue.rawValue)")
+                if !issue.temporary { shouldConnect = false }
+                else { nextUSB = time.addingTimeInterval(3) }
             }
-            if cmd == .restore || cmd == .start || cmd == .check {
-                if phase != .running { screen = .diagnostics }
+            if phase == .running {
+                endTest()
+                if issue.temporary && !stopping && done == nil {
+                    requireMonitor = true
+                    nextUSB = time.addingTimeInterval(2)
+                    refresh()
+                } else {
+                    stopping = true
+                    stopWhenReady()
+                }
+            } else {
+                if cmd == .restore || (cmd == .start && issue != .secure) || cmd == .check { screen = .diagnostics }
+                if issue == .pending {
+                    legacyPending = (try? store.legacySession()) != nil
+                    if legacyPending { phase = .recovery }
+                }
+                completeExit()
             }
             updateBar?()
-            if done != nil { completeExit(false) }
             return
         }
         connected = true
@@ -501,7 +566,7 @@ private final class ValidationLog {
             project(at:up)
             pump()
         case .check:
-            feedback(phase == .running ? "已核对当前灯图和模式" : "两次读回一致，冰蓝底色与原图已核对")
+            feedback(phase == .running ? "已核对联动模式" : "当前灯效读取正常，可以开启联动")
         case .start:
             phase = .running
             session = event.session
@@ -529,29 +594,32 @@ private final class ValidationLog {
                 audit("confirmed_from_queue_ms=\(Int(delay*1000))")
             }
             pump()
+        case .stop: break // handled above, including a failed final temporary frame
         case .restore:
-            effects = Effects()
-            registry = nil
-            cancelPulseTimer()
-            requireMonitor = false
-            phase = .preview
-            session = nil
-            stopping = false
-            waiting = false
-            lastReceipt = event.receipt
-            frames.reset()
-            feedback("已恢复冰蓝和原灯图，两项读回一致")
-            if let r = event.receipt {
-                audit("restored changes=\(r.used) pictures=\(r.pictures) modes=\(r.modes) " + stats.report)
-            }
+            legacyPending = false
+            resetLink()
+            lastReceipt = nil
+            feedback("旧版记录已核对并恢复，可以开启联动")
         }
         updateBar?()
-        if done != nil {
-            if phase == .preview { completeExit(true) }
-            else { requestStop() }
-        } else if stopping && phase == .running && !secure { submit(.restore) }
-        else if phase == .running && cmd == .check { pump() }
+        if stopping || done != nil {
+            if phase == .running { stopWhenReady() } else { completeExit() }
+        } else if phase == .running && cmd == .check { pump() }
         else if phase == .preview && shouldConnect && canStart && time >= nextUSB { submit(.start) }
+    }
+    private func resetLink() {
+        cancelPulseTimer()
+        effects = Effects()
+        frames.reset()
+        registry = nil
+        requireMonitor = false
+        shouldConnect = false
+        phase = .preview
+        session = nil
+        stopping = false
+        waiting = false
+        lastPulseLevels = nil
+        submittedAt = nil
     }
     func begin() {
         guard canStart else { return }
@@ -567,26 +635,41 @@ private final class ValidationLog {
         do { try store.rememberConnection(enabled) }
         catch { alertMessage = "无法保存下次启动的连接偏好，请检查本机存储空间。" }
     }
+    func restoreLegacy() {
+        guard phase == .recovery, legacyPending, action == nil, !secure else { return }
+        shouldConnect = false
+        remember(false)
+        submit(.restore)
+    }
+    private func stopWhenReady() {
+        guard action == nil, phase == .running else { return }
+        let idle = !sleep && !screenLocked && hardwareError == nil ? Frame(config,active:[]) : nil
+        submit(.stop,frame:idle)
+    }
     func requestStop() {
-        if done == nil { shouldConnect = false; remember(false) }
+        let cancelling = waitingForLightAccess
+        shouldConnect = false
+        if done == nil { remember(false) }
         endTest()
         cancelPulseTimer()
-        guard session != nil || action == .start else { return }
-        stopping = true
-        nextUSB = .distantPast
-        if action == nil {
-            if secure {
-                if done != nil { completeExit(false) }
-                else { feedback("安全输入结束后才能恢复"); if phase == .recovery { stopping = false } }
-            } else { submit(.restore) }
+        guard phase == .running || action == .start else {
+            if cancelling {
+                hardwareError = nil
+                feedback("已关闭联动，不会自动连接键盘")
+                updateBar?()
+            }
+            if action != .restore { completeExit() }
+            return
         }
+        stopping = true
+        stopWhenReady()
     }
-    func prepareExit(_ handler:@escaping (Bool)->Void) {
+    func prepareExit(_ handler:@escaping ()->Void) {
         done = handler
         requestStop()
     }
-    private func completeExit(_ safe:Bool) {
-        let f = done; done = nil; f?(safe)
+    private func completeExit() {
+        let f = done; done = nil; f?()
     }
     func feedback(_ s:String) { lastNotice = Date(); notice = s }
     func save() {
@@ -640,6 +723,7 @@ private final class ValidationLog {
             "Keyboard Show \(AppVersion.display) · MK870 1056 v201",
             ISO8601DateFormatter().string(from:Date()), ProcessInfo.processInfo.operatingSystemVersionString,
             "mode=\(phase) checked=\(verified) device=\(hardwareError?.rawValue ?? "ok")",
+            "secure_input=\(secure) shortcuts_enabled=\(shortcuts.preferences.enabled) shortcuts_ready=\(shortcuts.ready && !secure && !screenLocked)",
             "effect=\(config.effect.rawValue) key_count=\(config.keyCount) dark_standby=\(config.darkStandby) arrows=\(config.arrowMask) column_groups=\(pulseCount)",
             "usage=\(session?.used ?? r?.used ?? 0) pictures=\(session?.pictures ?? r?.pictures ?? 0) mode_commands=\(session?.modes ?? r?.modes ?? 0)",
             "last_queue_ms=\(Int((lastChangeDelay ?? 0)*1000)) max_queue_ms=\(Int(longestDelay*1000))", stats.report

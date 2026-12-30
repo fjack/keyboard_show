@@ -187,6 +187,6 @@ public struct Frame: Equatable, Sendable {
         for i in [9,14,15,21,53,59,65,82]{data[i*3+1]=200;data[i*3+2]=200}
         return data
     }
-    // Restore only this verified factory snapshot. There is no picture builder.
+    // Known baseline for explicit recovery of pre-1.2.2 journals only.
     public static let ice:[UInt8] = [1,2,4,7,102,217,255]
 }

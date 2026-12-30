@@ -57,7 +57,7 @@ struct AppView:View {
     var header:some View {
         HStack(spacing:12) {
             Wordmark()
-            BadgeLabel(text:model.statusTitle,color:model.phase == .running ? .good : (model.phase == .recovery ? .amber : .mutedInk))
+            BadgeLabel(text:model.statusTitle,color:model.hardwareError != nil || model.phase == .recovery ? .amber : (model.phase == .running ? .good : .mutedInk))
             Spacer()
             HStack(spacing:2) {
                 ForEach(Screen.allCases) { page in
@@ -89,6 +89,9 @@ struct AppView:View {
                 Button("放弃修改") { model.draft = model.config }.buttonStyle(ActionStyle())
                 Button("应用设置") { model.save() }.buttonStyle(ActionStyle(primary:true))
                     .disabled(!model.draft.valid).keyboardShortcut("s",modifiers:.command)
+            } else if model.waitingForLightAccess {
+                Button("关闭键盘联动") { model.requestStop() }
+                    .buttonStyle(ActionStyle()).disabled(model.action != nil)
             } else if model.phase == .running || model.phase == .recovery {
                 if model.simulation {
                     Button("返回实时预览") { model.simulation = false }.buttonStyle(ActionStyle())
@@ -96,15 +99,23 @@ struct AppView:View {
                     Button(model.testing == nil ? "三列试灯" : "结束试灯") { model.toggleTest() }
                         .buttonStyle(ActionStyle()).help("只发临时灯光信号。左、中、右、全部各 8 秒，然后跟随真实提醒。")
                 }
-                Button(model.phase == .running ? "关闭联动并恢复" : "核对并恢复") { model.requestStop() }
-                    .buttonStyle(ActionStyle(danger:true)).disabled(model.stopping || model.session == nil)
+                if model.phase == .running {
+                    Button("关闭键盘联动") { model.requestStop() }
+                        .buttonStyle(ActionStyle()).disabled(model.stopping)
+                } else if model.legacyPending && model.screen != .diagnostics {
+                    Button("核对旧版记录") { model.screen = .diagnostics }.buttonStyle(ActionStyle())
+                }
             } else {
                 if !model.simulation {
                     if model.screen == .lights && model.config != Configuration() {
                         Button("恢复默认设置") { model.draft = Configuration() }.buttonStyle(ActionStyle())
                     }
                     if model.hardwareError != nil {
-                        Button("查看设备") { model.screen = .diagnostics }.buttonStyle(ActionStyle())
+                        if model.screen == .diagnostics {
+                            Button("返回提醒灯") { model.screen = .lights }.buttonStyle(ActionStyle())
+                        } else {
+                            Button("查看设备") { model.screen = .diagnostics }.buttonStyle(ActionStyle())
+                        }
                     } else {
                         Button("开启键盘联动") { model.begin() }
                             .buttonStyle(ActionStyle(primary:true)).disabled(!model.canStart)
@@ -123,6 +134,7 @@ struct AppView:View {
     }
     var footerText:String {
         if model.phase == .recovery { return model.shortInfo }
+        if model.hardwareError == .secure {return model.shortInfo}
         if model.action == .apply {
             return "切换灯光时可能会暗约 2 秒，请保持键盘连接。"
         }
@@ -151,7 +163,7 @@ struct AppView:View {
         if model.session != nil { return model.shortInfo }
         if model.hardwareError != nil { return model.shortInfo }
         if model.config.enabled.isEmpty { return "请先启用至少一个提醒来源" }
-        if model.screen == .lights { return "选择应用后点击右上角任意一列即可换位。开启联动会保存灯光模式。" }
+        if model.screen == .lights { return "选择应用后点击右上角任意一列即可换位。切换到提醒模式时会保存一次设置。" }
         return model.shortInfo
     }
 }

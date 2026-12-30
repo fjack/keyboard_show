@@ -1,5 +1,18 @@
 import Foundation
 
+extension Configuration {
+    /// Pending mode saves do not interrupt reminders. Continue at the last
+    /// confirmed colour and brightness until the mode can be changed.
+    public func forDisplay(confirmed: BoardImage?, secureInput: Bool) -> Self {
+        guard secureInput, let confirmed, confirmed.isReminder else {return self}
+        var copy = self
+        let parameters = confirmed.light
+        copy.brightness = Int(parameters[2])
+        copy.base = RGB(red:parameters[4],green:parameters[5],blue:parameters[6])
+        return copy
+    }
+}
+
 /// Separates changes to the persistent lighting mode from temporary column
 /// samples. One sample describes all three columns. No timer ever queues a picture.
 public struct Effects: Sendable {

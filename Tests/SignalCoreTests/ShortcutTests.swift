@@ -42,7 +42,7 @@ func launchChecks() throws {
     }
     check(!prefs.followsColumns && !prefs.hasBindings)
     equal(try Data(contentsOf:url),previous)
-    equal(try store.session(),nil)
+    equal(try store.legacySession(),nil)
     prefs.version=2
     rejects(.backup) {try store.saveLaunchPreferences(prefs)}
     let settings=folder.appendingPathComponent("launch-keys.json")

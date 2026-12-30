@@ -134,18 +134,19 @@ func arrowSessionChecks() throws {
             }
             equal(board.actual.picture,Frame.factoryPicture)
             equal(board.writes,["mode"])
-            equal(try store.session()?.pictures,0)
-            equal(try store.session()?.modes,1)
+            equal(event.session?.pictures,0)
+            equal(event.session?.modes,1)
+            equal(try store.legacySession(),nil)
         }
         equal(board.levels.count,44)
         equal(board.levels.last,cfg.idleLevels)
         equal(board.initialIdle.first,cfg.idleLevels)
-        let result = session.run(.restore)
-        equal(board.writes,["mode","mode"])
+        let result = session.run(.stop,frame:e.target)
+        equal(board.writes,["mode"])
         equal(result.receipt?.pictures,0)
-        equal(result.receipt?.modes,2)
-        equal(board.actual,.baseline)
-        print("  Simulated \(idle)     pictures=0 modes=1+1 temporary=\(board.levels.count) initial=1")
+        equal(result.receipt?.modes,1)
+        equal(board.actual.light,e.target?.light)
+        print("  Simulated \(idle)     pictures=0 modes=1+0 temporary=\(board.levels.count) initial=1")
     }
 }
 
@@ -195,12 +196,14 @@ func migrationChecks() throws {
     // physical state. Neither the old picture nor its intent can be replayed.
     let board=FakeBoard()
     let now=Date()
-    let fresh=try LightingSession(beginningOn:board,now:now)
+    let journal=folder.appendingPathComponent("mk870-1056-v201.json")
+    let baseline=try JSONSerialization.jsonObject(with:JSONEncoder().encode(BoardImage.baseline))
     let oldImage=BoardImage(light:[13,2,4,0,0,200,200],picture:[UInt8](repeating:42,count:384))
     let image=try JSONSerialization.jsonObject(with:JSONEncoder().encode(oldImage))
     let pending=BoardImage(light:Frame.ice,picture:oldImage.picture)
     for scenario in 0...4 {
-        var data=try JSONSerialization.jsonObject(with:JSONEncoder().encode(fresh)) as! [String:Any]
+        var data:[String:Any]=["version":1,"location":42,"started":now.timeIntervalSinceReferenceDate,
+              "original":baseline,"confirmed":baseline,"modes":1,"finishing":false]
         data["pictures"]=1
         data["used"]=1
         data["lastChange"]=now.timeIntervalSinceReferenceDate
@@ -211,11 +214,13 @@ func migrationChecks() throws {
             data["confirmed"]=image
             board.actual=oldImage
         }
-        var legacy=try JSONDecoder().decode(LightingSession.self,from:JSONSerialization.data(withJSONObject:data))
-        try store.record(legacy)
+        try JSONSerialization.data(withJSONObject:data).write(to:journal)
         board.writes=[]
-        rejects(.pending) {try legacy.display(Frame(Configuration(),active:[]),on:board,now:now,persist:store.record)}
-        rejects(.pending) {try legacy.pulse(on:board,dark:[3,3,3])}
+        let current=DeviceSession(store:store,connect:{board})
+        equal(current.run(.start).problem,.pending)
+        rejects(.inactive) { try current.pulse([3,3,3]) }
+        check(current.run(.stop).verified)
+        equal(try store.legacySession()?.pictures,1)
         rejects(.pending) {try store.canStart()}
         check(board.writes.isEmpty)
         if scenario==3 {
@@ -233,6 +238,6 @@ func migrationChecks() throws {
         _=try store.restore(on:board,now:now)
         equal(board.actual,.baseline)
         equal(board.writes,scenario==2 ? [] : (scenario==1 ? ["picture"] : ["mode","picture"]))
-        equal(try store.session(),nil)
+        equal(try store.legacySession(),nil)
     }
 }

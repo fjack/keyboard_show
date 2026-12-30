@@ -57,17 +57,9 @@ import SignalCore
         quitting = true
         model.shortcuts.suspend()
         DispatchQueue.main.async { [weak self] in
-            self?.model.prepareExit { [weak self] safe in
+            self?.model.prepareExit {
                 self?.quitting = false
-                if safe { sender.reply(toApplicationShouldTerminate:true); return }
-                let note = NSAlert()
-                note.messageText = "还没有恢复键盘灯光"
-                note.informativeText = "请检查键盘连接及安全输入。现在退出会保留恢复记录，下次启动可在设备自检中核对并恢复。"
-                note.addButton(withTitle:"继续运行")
-                note.addButton(withTitle:"保留记录并退出")
-                let leave=note.runModal() == .alertSecondButtonReturn
-                if !leave {self?.model.shortcuts.wake()}
-                sender.reply(toApplicationShouldTerminate:leave)
+                sender.reply(toApplicationShouldTerminate:true)
             }
         }
         return .terminateLater
@@ -131,7 +123,7 @@ import SignalCore
         guard let button = bar?.button else { return }
         let lights = model.liveSet
         let spec = model.config
-        let warning = model.phase == .recovery
+        let warning = model.phase == .recovery || model.hardwareError == .secure
         let icon = NSImage(size:NSSize(width:27,height:17),flipped:false) { _ in
             for (i,slot) in KeyPosition.supported.enumerated() {
                 let o = spec.rules.first(where:{$0.value.position==slot})!.key
@@ -156,7 +148,9 @@ import SignalCore
         icon.isTemplate = true
         button.image = icon
         let state = Origin.allCases.map { o in "\(o.name) " + (model.readings.sources[o]?.reading.label(o) ?? "检查中") }
-        button.toolTip = (["Keyboard Show · " + model.statusTitle] + state).joined(separator:"\n")
+        var lines = ["Keyboard Show · " + model.statusTitle]
+        if model.secure && model.shortcuts.preferences.enabled { lines.append("安全输入期间，按键启动暂停") }
+        button.toolTip = (lines + state).joined(separator:"\n")
         button.setAccessibilityLabel("Keyboard Show")
     }
     func menuNeedsUpdate(_ menu:NSMenu) {
@@ -169,6 +163,7 @@ import SignalCore
             return item
         }
         _ = add("Keyboard Show  by xiaoxin   ·   " + model.statusTitle)
+        if model.hardwareError == .secure { _ = add(model.shortInfo) }
         let effect = "单色闪烁 " + model.config.base.hex
         _ = add("\(effect)   ·   每列 \(model.config.keyCount) 键")
         _ = add(model.config.darkStandby ? "右上九键待机熄灭" : "右上九键待机常亮")
@@ -181,15 +176,16 @@ import SignalCore
         }
         menu.addItem(.separator())
         _ = add("打开设置…",#selector(show),",")
-        _ = add("按键启动…",#selector(launchSettings))
+        let keyStatus = model.secure && model.shortcuts.preferences.enabled ? "按键启动暂停 · 安全输入中" : "按键启动…"
+        _ = add(keyStatus,#selector(launchSettings))
         _ = add("设备自检…",#selector(diagnostics))
         if model.canStart { _ = add("开启键盘联动",#selector(connectKeyboard)) }
         if model.canTest || model.testing != nil {
             _ = add(model.testing == nil ? "三列试灯" : "结束试灯",#selector(testColumns))
         }
-        if model.session != nil { _ = add("关闭联动并恢复",#selector(stop)) }
+        if model.session != nil || model.waitingForLightAccess { _ = add("关闭键盘联动",#selector(stop)) }
         menu.addItem(.separator())
-        _ = add(model.phase == .running ? "恢复灯光并退出" : "退出 Keyboard Show",#selector(quit),"q")
+        _ = add("退出 Keyboard Show",#selector(quit),"q")
     }
 
     // Offline, deterministic UI evidence. No settings, application signals, or HID.

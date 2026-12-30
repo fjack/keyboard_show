@@ -49,9 +49,9 @@ private func measure() throws {
         try session.pulse(frame.pulseLevels)
         print("OFFLINE",name,"group_ms",Int((uptime()-t)*1000))
     }
-    let restored=session.run(.restore)
-    precondition(restored.verified && board.state == .baseline && restored.receipt?.pictures == 0)
-    precondition(restored.receipt?.modes == 2 && board.samples==6)
-    print("OFFLINE restore_ms",Int(restored.duration*1000),"pictures=0 modes=2 groups=5+1")
+    let stopped=session.run(.stop,frame:Frame(cfg,active:[]))
+    precondition(stopped.verified && board.state.isReminder && stopped.receipt?.pictures == 0)
+    precondition(stopped.receipt?.modes == 1 && board.samples==6)
+    print("OFFLINE stop_ms",Int(stopped.duration*1000),"pictures=0 modes=1 groups=5+1")
 }
 try measure()

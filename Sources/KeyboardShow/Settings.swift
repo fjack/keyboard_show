@@ -118,11 +118,11 @@ struct Diagnostics:View {
                         Button("输入监控设置") {model.privacy(true)}.buttonStyle(ActionStyle())
                     }
                     if model.phase == .recovery {
-                        Button("核对并恢复") {model.requestStop()}.buttonStyle(ActionStyle(primary:true))
-                            .disabled(model.action != nil || model.secure || model.session == nil)
+                        Button("恢复旧版记录") {model.restoreLegacy()}.buttonStyle(ActionStyle(primary:true))
+                            .disabled(model.action != nil || model.secure || !model.legacyPending)
                     } else {
                         Button(model.action == .check ? "核对中…" : "只读自检") { model.checkDevice() }.buttonStyle(ActionStyle())
-                            .disabled(model.action != nil || model.secure)
+                            .disabled(model.action != nil)
                     }
                 }.frame(height:90)
             }
@@ -152,7 +152,7 @@ struct Diagnostics:View {
                 }
             }
             GroupBoxSurface(inset:22) {
-                SectionHeader(icon:"externaldrive",text:"联动与恢复")
+                SectionHeader(icon:"externaldrive",text:"联动状态")
                 Divider()
                 HStack {
                     OptionLabel(title:usage,note:previous)
@@ -162,7 +162,7 @@ struct Diagnostics:View {
                 Divider().opacity(0.65)
                 HStack(alignment:.top,spacing:10) {
                     Image(systemName:"info.circle").foregroundStyle(Color.action)
-                    Text("提醒和方向灯只用临时信号，无需音频权限。开关联动、调整颜色或亮度会保存模式。关闭联动恢复冰蓝，只有修复旧版遗留记录才可能还原原灯图。")
+                    Text("可以从键盘当前预设直接开启联动。切换到提醒模式、更改颜色或亮度时会保存模式。日常闪烁不保存灯图，关闭联动或退出后保留待机灯光。")
                         .foregroundStyle(Color.mutedInk).font(.system(size:12)).lineSpacing(4).fixedSize(horizontal:false,vertical:true)
                 }.padding(.vertical,14)
             }
@@ -175,19 +175,24 @@ struct Diagnostics:View {
         }
     }
     var usage:String {
+        if model.waitingForLightAccess {return "正在等待系统允许访问灯光接口"}
         if let s = model.session { return "已发送临时列信号 \(model.pulseCount) 组  ·  灯图保存 \(s.pictures) 次  ·  模式设置 \(s.modes) 次" }
-        if model.lastReceipt != nil { return "已恢复冰蓝和原灯图" }
+        if model.lastReceipt != nil { return "键盘联动已关闭" }
         return "当前只预览灯光，未接管灯光接口"
     }
     var previous:String {
+        if model.waitingForLightAccess {return "保护解除后自动连接，只显示仍未处理的提醒。"}
         if let s = model.session { return "连接于 \(ShowModel.time(s.started))，关闭设置窗口后仍在菜单栏运行。" }
-        if let r = model.lastReceipt { return "最近一次恢复于 \(ShowModel.time(r.finish))，含恢复共发起灯图 \(r.pictures) 次、模式 \(r.modes) 次。" }
-        return "接管前会核对冰蓝参数、原灯图和 USB 接口。"
+        if let r = model.lastReceipt { return "最近一次关闭于 \(ShowModel.time(r.finish))，本次共保存灯图 \(r.pictures) 次、模式 \(r.modes) 次。" }
+        return "开启后使用所选闪烁色，关闭联动后保留待机灯光。"
     }
     var deviceNote:String {
         if model.phase == .recovery { return "请接回原 USB 接口。若灯光已手动更改，软件不会强行覆盖。" }
-        if let d = model.lastVerified, model.verified { return "最近核对  " + ShowModel.time(d) + "  ·  已读回模式和 384 字节灯图" }
+        if model.hardwareError == .secure { return "请保留系统的输入保护。这个状态无需重新授权。" }
+        if model.waitingForInputEnd { return "安全输入结束后自动切换灯光模式。" }
+        if model.secure && model.shortcuts.preferences.enabled { return "系统安全输入期间，按键启动暂不可用。结束后自动恢复。" }
+        if let d = model.lastVerified, model.verified { return "最近核对  " + ShowModel.time(d) + "  ·  灯光参数正常" }
         if model.hardwareError == .permission { return "仅当键盘自检被拒绝时，才需核对输入监控权限。" }
-        return "只接受当前型号与固件。自检不会改灯或修改键位。"
+        return "支持从当前预设直接开启。自检不会改灯或修改键位。"
     }
 }

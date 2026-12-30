@@ -9,6 +9,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include <pthread.h>
 
 struct ks_device {
     IOHIDDeviceRef ref;
@@ -17,7 +18,14 @@ struct ks_device {
     int opened;
 };
 
-int ks_secure(void) { return IsSecureEventInputEnabled()!=0; }
+// Carbon's query can be reached from the main loop and the USB worker.
+int ks_secure(void) {
+    static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    int secure=IsSecureEventInputEnabled()!=0;
+    pthread_mutex_unlock(&lock);
+    return secure;
+}
 static int num(IOHIDDeviceRef d, CFStringRef key){
     CFTypeRef value=IOHIDDeviceGetProperty(d,key); int out=-1;
     if(value && CFGetTypeID(value)==CFNumberGetTypeID())
@@ -71,7 +79,6 @@ int ks_inventory(int *matched){return enumerate(matched,NULL);}
 int ks_registry_id(uint64_t *registryID){
     if(!registryID)return KS_UNEXPECTED;
     *registryID=0;
-    if(ks_secure())return KS_SECURE;
     IOHIDDeviceRef d=NULL;
     int matched=0,rc=enumerate(&matched,&d);
     if(rc)return rc;
@@ -80,8 +87,7 @@ int ks_registry_id(uint64_t *registryID){
     return (r || !*registryID) ? KS_TRANSPORT : KS_OK;
 }
 static int map_error(IOReturn err) {
-    if(ks_secure())return KS_SECURE;
-    if(err==kIOReturnNotPermitted || err==kIOReturnNotPrivileged)return KS_DENIED;
+    if(err==kIOReturnNotPermitted || err==kIOReturnNotPrivileged)return ks_secure()?KS_SECURE:KS_DENIED;
     if(err==kIOReturnExclusiveAccess || err==kIOReturnBusy)return KS_BUSY;
     if(err==kIOReturnNotOpen || err==kIOReturnNoDevice || err==kIOReturnOffline)return KS_DISCONNECTED;
     return KS_TRANSPORT;
@@ -90,17 +96,16 @@ static uint8_t check(const uint8_t *p,size_t n) {
     unsigned total=0; for(size_t k=0;k<n;k++)total+=p[k];
     return 0xff-(total&255);
 }
-// Only GET identity, backlight and the currently addressed 384-byte picture.
+// The lighting handle has no input subscription. Feature reports here are
+// limited to identity, backlight and the currently addressed 384-byte picture.
 // No input reports, key logger, profile changes or vendor-specific raw command API.
 static int read_report(ks_device *dev,uint8_t op,uint8_t page,uint8_t data[64]) {
     if(!dev||!dev->opened||!data)return KS_UNEXPECTED;
     if(!((op==0x8f||op==0x87) && page==0) && !(op==0x8c && page<6))return KS_UNSUPPORTED;
-    if(ks_secure())return KS_SECURE;
     uint8_t req[64]={0}; req[0]=op;req[2]=page;req[7]=check(req,7);
     IOReturn err=IOHIDDeviceSetReport(dev->ref,kIOHIDReportTypeFeature,0,req,64);
     if(err)return map_error(err);
     usleep(50000);
-    if(ks_secure())return KS_SECURE;
     CFIndex len=64;
     err=IOHIDDeviceGetReport(dev->ref,kIOHIDReportTypeFeature,0,data,&len);
     if(err)return map_error(err);
@@ -120,7 +125,6 @@ void ks_close(ks_device *dev) {
 int ks_open(ks_device **device, uint64_t *registryID) {
     if(!device||!registryID)return KS_UNEXPECTED;
     *device=NULL;*registryID=0;
-    if(ks_secure())return KS_SECURE;
     ks_device *dev=calloc(1,sizeof(*dev));if(!dev)return KS_TRANSPORT;dev->lock=-1;
     char filename[128];
     snprintf(filename,sizeof(filename),"/tmp/keyboard-show-%u.lock",(unsigned)getuid());
@@ -146,12 +150,16 @@ uint32_t ks_location(ks_device *device){
     int value=num(device->ref,CFSTR("LocationID"));
     return value == -1?0:(uint32_t)value;
 }
+// Input validity does not authorize sending these parameters as output.
+static int observed_light(const uint8_t *v,size_t count) {
+    return v && count==7 && v[0]<=19 && v[1]<=6 && v[2]<=6 && (v[3]>>4)<=4;
+}
 int ks_light_read(ks_device *device,uint8_t *dst,size_t count) {
     if(!dst||count!=7)return KS_UNEXPECTED;
     uint8_t data[64]={0};
     int rc=read_report(device,0x87,0,data);
     if(rc)return rc;
-    if(data[1]>19 || data[2]>6 || data[3]>6 || (data[4]>>4)>4)return KS_UNEXPECTED;
+    if(!observed_light(data+1,7))return KS_UNEXPECTED;
     memcpy(dst,data+1,7);return KS_OK;
 }
 int ks_board_read(ks_device *device,uint8_t *light,size_t light_count,uint8_t *dst,size_t count) {
@@ -209,9 +217,12 @@ static int recheck(ks_device *device) {
     return ks_model_matches(buf,64)? KS_OK:KS_UNSUPPORTED;
 }
 static int output(ks_device *d, const uint8_t packet[64]) {
-    if(ks_secure())return KS_SECURE;
     if(packet[0]!=7 && packet[0]!=12 && packet[0]!=13)return KS_UNSUPPORTED;
+    // Only a transient LED sample can be sent during Secure Event Input.
+    // Mode and legacy picture saves remain gated, as do all key listeners.
+    if(packet[0]!=0x0d && ks_secure())return KS_SECURE;
     IOReturn r=IOHIDDeviceSetReport(d->ref,kIOHIDReportTypeFeature,0,packet,64);
+    if(r!=kIOReturnSuccess && packet[0]==0x0d)return map_error(r);
     return r==kIOReturnSuccess ? KS_OK:KS_WRITE_FAILED;
 }
 // Command 0x0d is distinct from backlight MODE 0x0d. Only send the vendor's
@@ -247,11 +258,13 @@ int ks_columns_set(ks_device *device,const uint8_t *expected,size_t length,const
     return KS_OK;
 }
 int ks_light_set(ks_device *device,const uint8_t *expected,const uint8_t *target,size_t count,const uint8_t *initial,size_t initial_len) {
-    if(!ks_managed_light(expected,count)||!ks_managed_light(target,count))return KS_UNSUPPORTED;
+    // Accept the keyboard's existing preset on entry. The only presentation
+    // output is still mode 19, option 4. Ice is for legacy recovery only.
+    if(!observed_light(expected,count)||!ks_managed_light(target,count))return KS_UNSUPPORTED;
     if(target[0]==19) {
         uint8_t sample[64];
         if(ks_encode_columns(initial,initial_len,sample,64))return KS_UNSUPPORTED;
-    } else if(initial_len || memcmp(target,original_mode,7))return KS_UNSUPPORTED;
+    } else if(initial_len || !ks_managed_light(expected,count) || memcmp(target,original_mode,7))return KS_UNSUPPORTED;
     int rc=recheck(device);if(rc)return rc;
     uint8_t current[7],packet[64];
     rc=ks_light_read(device,current,sizeof current);if(rc)return rc;
@@ -311,7 +324,6 @@ int ks_restore_factory_picture(ks_device *device,const uint8_t *expectedLight,co
 // queues are Print Screen, Scroll Lock and Pause from one recognised MK870.
 // There is no input report callback, key remapping, event tap or output report.
 #include <IOKit/hid/IOHIDQueue.h>
-#include <pthread.h>
 
 int ks_shortcut_column(unsigned page,unsigned usage) {
     return page==0x07 && usage>=0x46 && usage<=0x48 ? (int)(usage-0x46) : -1;
@@ -328,6 +340,7 @@ struct ks_shortcuts {
     uint64_t primary;
     uint64_t started;
     int detached;
+    int paused;
     ks_shortcut_interface interfaces[2];
 };
 
@@ -337,11 +350,14 @@ static void shortcut_values(void *ctx,IOReturn reason,void *sender) {
     if (!i || !i->queue || !i->owner) return;
     ks_shortcuts *w=i->owner;
     if(reason!=kIOReturnSuccess){ w->detached=1; return; }
+    if(w->detached || w->paused || !w->callback)return;
+    if(ks_secure()){ks_shortcut_protect(w,1);return;}
     IOHIDValueRef event;
     while((event=IOHIDQueueCopyNextValueWithTimeout(i->queue,0.0))) {
+        if(IOHIDValueGetTimeStamp(event)<w->started){CFRelease(event);continue;}
         IOHIDElementRef el=IOHIDValueGetElement(event);
         int column=el ? ks_shortcut_column(IOHIDElementGetUsagePage(el),IOHIDElementGetUsage(el)) : -1;
-        if(column>=0 && !w->detached && w->callback && IOHIDValueGetTimeStamp(event)>=w->started && !ks_secure()){
+        if(column>=0 && !ks_secure()){
             const int pressed=IOHIDValueGetIntegerValue(event)!=0;
             // The Swift receiver only updates a latch here. All changes to
             // listener lifetime are made separately on this same run loop.
@@ -424,6 +440,25 @@ static int attach_shortcuts(ks_shortcuts *watcher,IOHIDDeviceRef d,int index) {
     IOHIDQueueStart(i->queue);
     return KS_OK;
 }
+// The main run loop owns both queues. Leave user mappings intact, suspend
+// delivery and exclude events from the protected interval on resumption.
+void ks_shortcut_protect(ks_shortcuts *w, int blocked) {
+    if(!w || w->detached || !pthread_main_np())return;
+    if(blocked && !w->paused) {
+        w->paused=1;
+        for(int n=0;n<2;n++){
+            IOHIDQueueRef q=w->interfaces[n].queue;
+            if(q)IOHIDQueueStop(q);
+        }
+    } else if(!blocked && w->paused && !ks_secure()) {
+        w->started=mach_absolute_time();
+        w->paused=0;
+        for(int n=0;n<2;n++){
+            IOHIDQueueRef q=w->interfaces[n].queue;
+            if(q)IOHIDQueueStart(q);
+        }
+    }
+}
 void ks_shortcut_close(ks_shortcuts *w) {
     if(!w)return;
     w->callback=NULL;
@@ -450,6 +485,8 @@ uint32_t ks_shortcut_location(ks_shortcuts *w) {
 }
 int ks_shortcut_check(ks_shortcuts *w) {
     if(!w || w->detached)return KS_DISCONNECTED;
+    if(ks_secure())return KS_SECURE;
+    if(w->paused)ks_shortcut_protect(w,0);
     uint64_t identity=0;
     int rc=ks_registry_id(&identity);
     if(rc)return rc;

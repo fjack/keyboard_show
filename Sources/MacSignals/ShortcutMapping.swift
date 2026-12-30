@@ -70,11 +70,15 @@ public final class ShortcutMapping {
     private let client:IOHIDEventSystemClient
     private var current:[UInt64:IOHIDServiceClient]=[:]
     private var expected:[ShortcutPair]=[]
+    private func requireUnprotectedInput() throws {
+        if ks_secure() != 0 { throw DeviceProblem.secure }
+    }
     public init(store:LocalStore) {
         self.store=store
         self.client=IOHIDEventSystemClientCreateSimpleClient(kCFAllocatorDefault)
     }
     private func services(location:UInt32) throws -> [UInt64:IOHIDServiceClient] {
+        try requireUnprotectedInput()
         guard location != 0,let list=IOHIDEventSystemClientCopyServices(client) as? [IOHIDServiceClient] else {
             throw ShortcutMappingIssue.service
         }
@@ -96,6 +100,7 @@ public final class ShortcutMapping {
         return result
     }
     private func pairs(_ service:IOHIDServiceClient) throws -> [ShortcutPair] {
+        try requireUnprotectedInput()
         guard let p=IOHIDServiceClientCopyProperty(service,property) else { return [] }
         guard let items=p as? [[String:NSNumber]],items.count<=512 else {throw ShortcutMappingIssue.conflict}
         return try items.map { item in
@@ -107,14 +112,15 @@ public final class ShortcutMapping {
         guard before != after else { return }
         guard try pairs(service)==before else {throw ShortcutMappingIssue.changed}
         let value=after.map{[src:NSNumber(value:$0.source),dst:NSNumber(value:$0.destination)]}
+        try requireUnprotectedInput()
         guard IOHIDServiceClientSetProperty(service,property,value as CFArray),
               try pairs(service)==after else { throw ShortcutMappingIssue.rejected }
     }
     public func install(location:UInt32, for keys:Set<LaunchKey>) throws {
+        try requireUnprotectedInput()
         try restore()
         let request=ShortcutPair.desired(for:keys)
         guard !request.isEmpty else {return}
-        guard ks_secure()==0 else {throw DeviceProblem.secure}
         let targets=try services(location:location)
         guard !targets.isEmpty else {throw ShortcutMappingIssue.service}
         var original=[UInt64:[ShortcutPair]]()
@@ -129,11 +135,13 @@ public final class ShortcutMapping {
             try store.recordShortcutReceipt(receipt)
             do {
                 for (id,owned) in receipt.additions {
-                    guard let old=original[id],let service=targets[id],ks_secure()==0 else {throw ShortcutMappingIssue.service}
+                    guard let old=original[id],let service=targets[id] else {throw ShortcutMappingIssue.service}
                     try change(service,from:old,to:old+owned)
                 }
             } catch {
-                do {try restore()} catch {throw ShortcutMappingIssue.recovery}
+                do {try restore()}
+                catch DeviceProblem.secure {throw DeviceProblem.secure}
+                catch {throw ShortcutMappingIssue.recovery}
                 throw error
             }
         }
@@ -141,12 +149,14 @@ public final class ShortcutMapping {
         expected=request
     }
     public func verify() throws {
+        try requireUnprotectedInput()
         for service in current.values {
             let actual=try pairs(service)
             guard expected.allSatisfy({actual.contains($0)}) else {throw ShortcutMappingIssue.changed}
         }
     }
     public func restore() throws {
+        try requireUnprotectedInput()
         defer {current.removeAll();expected.removeAll()}
         guard let receipt=try store.shortcutReceipt() else {return}
         let targets=try services(location:receipt.location)

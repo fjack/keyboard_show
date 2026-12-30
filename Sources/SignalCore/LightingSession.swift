@@ -8,19 +8,19 @@ public enum DeviceProblem: String, Error, Equatable, Sendable {
         case .offline: return "未连接有线 MK870"
         case .ambiguous: return "检测到多把匹配的键盘"
         case .busy: return "设备正被占用"
-        case .secure: return "等待系统结束安全输入"
+        case .secure: return "安全输入期间，系统暂不允许访问键盘灯光"
         case .permission: return "系统拒绝访问键盘"
         case .usb: return "USB 通信失败"
         case .unexpected: return "设备应答异常"
         case .unsupported: return "型号或固件版本不匹配"
-        case .external: return "灯效已被其他操作更改，已停止写入"
+        case .external: return "检测到手动改灯，已保留当前灯效"
         case .unverified: return "写入结果未能确认，请自检"
         case .partial: return "灯图传输中断，已停止写入"
         case .backup: return "恢复记录不可用"
-        case .pending: return "上次接管未结束，请先核对并恢复"
-        case .baseline: return "起始灯光与已验证的冰蓝和原图不符"
+        case .pending: return "检测到旧版未完成的接管记录，请先核对"
+        case .baseline: return "两次读回不一致，请等灯效切换完成后重试"
         case .port: return "请接回同一 USB 接口"
-        case .inactive: return "当前没有接管记录"
+        case .inactive: return "键盘联动未开启"
         }
     }
     public var temporary: Bool {
@@ -36,13 +36,15 @@ public struct BoardImage: Codable, Equatable, Sendable {
         self.picture = picture
     }
     public static let baseline = BoardImage(light:Frame.ice, picture:Frame.factoryPicture)
+    // 0x87 reports the active preset. Its direction nibble also selects the
+    // 0x8c picture bank. Directions outside the three user banks have no image.
     public var valid: Bool {
-        guard light.count == 7, light[1] == 2, (1...4).contains(Int(light[2])),
-              picture.count == 384 else { return false }
-        let modeOK = (light[0] == 19 && light[3] == 4 && light.suffix(3).contains(where:{$0 != 0})) ||
-                     (light[0] == 1 && light[3] == 7) ||
-                     (light[0] == 13 && Array(light[3...]) == [0,0,200,200])
-        return modeOK
+        guard light.count == 7, light[0] <= 19, light[1] <= 6, light[2] <= 6, light[3] >> 4 <= 4 else { return false }
+        return picture.count == (light[3] >> 4 < 3 ? 384 : 0)
+    }
+    public var isReminder: Bool {
+        valid && light[0] == 19 && light[1] == 2 && (1...4).contains(light[2]) &&
+            light[3] == 4 && light.suffix(3).contains(where:{$0 != 0})
     }
     public func displaying(_ frame: Frame) -> BoardImage {
         BoardImage(light:frame.light, picture:picture)
@@ -59,113 +61,59 @@ public protocol BoardIO: AnyObject {
     func columns(from: BoardImage, dark: [UInt8]) throws
 }
 
-public struct LightingSession: Codable, Equatable, Sendable {
-    public let version: Int
+/// Live state exists only while linked. No restore target, saved session,
+/// or picture transfer is needed. Only the current verified image is retained.
+public struct LightingSession: Equatable, Sendable {
     public let location: UInt32
     public let started: Date
-    public let original: BoardImage
     public private(set) var confirmed: BoardImage
-    public private(set) var intent: BoardImage?
-    public private(set) var used = 0
-    public private(set) var pictures = 0
     public private(set) var modes = 0
-    public private(set) var lastChange: Date?
-    public private(set) var finishing = false
-    public var valid: Bool {
-        version == 1 && location != 0 && original == .baseline && confirmed.valid &&
-        (intent?.valid ?? true) && [used,pictures,modes].allSatisfy { $0 >= 0 && $0 < Int.max } &&
-        (used == 0) == (lastChange == nil)
-    }
+    public var pictures: Int { 0 }
+    public var used: Int { modes }
+
     public init(beginningOn board: BoardIO, now: Date) throws {
-        guard board.location != 0 else { throw DeviceProblem.port }
+        let port = board.location
+        guard port != 0 else { throw DeviceProblem.port }
         let first = try board.read()
-        guard first == .baseline, try board.read() == first else { throw DeviceProblem.baseline }
-        version = 1
-        location = board.location
+        guard first.valid else { throw DeviceProblem.unexpected }
+        guard try board.read() == first else { throw DeviceProblem.baseline }
+        guard board.location == port else { throw DeviceProblem.port }
+        location = port
         started = now
-        original = first
         confirmed = first
     }
 
-    private func check(_ board: BoardIO) throws -> BoardImage {
-        guard valid else { throw DeviceProblem.backup }
-        guard board.location == location else { throw DeviceProblem.port }
-        let image = try board.read()
-        guard image == confirmed || image == intent || image == original else { throw DeviceProblem.external }
-        return image
-    }
     public func verify(_ board: BoardIO) throws {
-        guard try check(board) == confirmed, intent == nil else { throw DeviceProblem.external }
+        guard board.location == location else { throw DeviceProblem.port }
+        guard try board.read() == confirmed else { throw DeviceProblem.external }
     }
 
-    // Persist the next exact state BEFORE any command. If interrupted, either the
-    // last verified state or that one target is recoverable. Never replay a write.
-    private mutating func commit(_ target: BoardImage, on board: BoardIO, initial:[UInt8] = [], persist: (LightingSession) throws -> Void) throws {
-        guard confirmed != target else { return }
-        let mode = confirmed.light != target.light
-        guard target.valid, mode != (confirmed.picture != target.picture) else { throw DeviceProblem.unexpected }
-        if mode {
-            guard finishing ? target.light == original.light :
-                    (target.light.first == 19 && ColumnLevels.valid(initial)) else { throw DeviceProblem.unsupported }
-        } else {
-            // Only recovery of a pre-1.2 journal may put the exact original
-            // 384 bytes back. No presentation can request a picture.
-            guard finishing, target == .baseline, confirmed.light == original.light else {
-                throw DeviceProblem.unsupported
-            }
-        }
-        intent = target
-        if mode { modes += 1 } else { pictures += 1 }
-        guard valid else { throw DeviceProblem.backup }
-        try persist(self)
-        do {
-            if mode { try board.light(from:confirmed,to:target.light,initial:initial) }
-            else { try board.restoreFactoryPicture(from:confirmed) }
-            guard try board.read() == target else { throw DeviceProblem.unverified }
-        } catch let error as DeviceProblem {
-            // A transport failure mid-transaction is not a request to retry.
-            if error == .partial || error == .external { throw error }
-            throw DeviceProblem.unverified
-        } catch { throw DeviceProblem.unverified }
-        confirmed = target
-        intent = nil
-        try persist(self)
-    }
     @discardableResult
-    public mutating func display(_ frame: Frame, on board: BoardIO, now: Date,
-                                 persist: (LightingSession) throws -> Void) throws -> Bool {
-        guard !finishing, intent == nil else { throw DeviceProblem.pending }
-        guard confirmed.picture == original.picture, pictures == 0,
-              confirmed.light.first != 13, frame.light.first == 19,
-              ColumnLevels.valid(frame.idleLevels) else {throw DeviceProblem.pending}
+    public mutating func display(_ frame: Frame, on board: BoardIO) throws -> Bool {
+        guard frame.light.first == 19, ColumnLevels.valid(frame.idleLevels),
+              (1...4).contains(frame.brightness), frame.base != RGB(0) else { throw DeviceProblem.unsupported }
         try verify(board)
-        let target = confirmed.displaying(frame)
-        guard target.valid else { throw DeviceProblem.unexpected }
-        guard target != confirmed else { return false }
-        used += 1
-        lastChange = now
-        try commit(target,on:board,initial:frame.idleLevels,persist:persist)
+        guard frame.light != confirmed.light else { return false }
+        let sameBank = confirmed.light[3] >> 4 == 0
+        modes += 1
+        try board.light(from:confirmed,to:frame.light,initial:frame.idleLevels)
+        // A preset such as circular wave (15, direction 1) exposes slot 2.
+        // Bars expose slot 1. Never copy or restore one slot into another.
+        let live = try board.read()
+        guard live.isReminder, live.light == frame.light else { throw DeviceProblem.unverified }
+        if sameBank {
+            guard live.picture == confirmed.picture else { throw DeviceProblem.external }
+        } else {
+            guard try board.read() == live else { throw DeviceProblem.unverified }
+        }
+        confirmed = live
         return true
     }
 
-    // Temporary level changes never touch the journal or the picture slot.
     public func pulse(on board: BoardIO, dark:[UInt8]) throws {
-        guard valid, !finishing, intent == nil, pictures == 0, confirmed.picture == original.picture, confirmed.light.first == 19 else { throw DeviceProblem.pending }
+        guard confirmed.isReminder else { throw DeviceProblem.inactive }
         guard board.location == location else { throw DeviceProblem.port }
         guard ColumnLevels.valid(dark) else { throw DeviceProblem.unsupported }
         try board.columns(from:confirmed,dark:dark)
-    }
-
-    public mutating func restore(on board: BoardIO, persist: (LightingSession) throws -> Void) throws {
-        let live = try check(board)
-        guard try board.read() == live else { throw DeviceProblem.external }
-        finishing = true
-        confirmed = live
-        intent = nil
-        try persist(self)
-        // Leave picture mode before putting the original slot back.
-        try commit(BoardImage(light:original.light,picture:confirmed.picture),on:board,persist:persist)
-        try commit(original,on:board,persist:persist)
-        try verify(board)
     }
 }

@@ -54,6 +54,8 @@ final class FakeBoard: BoardIO {
     var failBefore: DeviceProblem?
     var failAfter: DeviceProblem?
     var writes = [String]()
+    var onRead: (() -> Void)?
+    var afterLight: (() -> Void)?
     var levels = [[UInt8]]()
     var initialIdle = [[UInt8]]()
     func columns(from:BoardImage,dark:[UInt8]) throws {
@@ -62,6 +64,7 @@ final class FakeBoard: BoardIO {
         levels.append(dark)
     }
     func read() throws -> BoardImage {
+        onRead?()
         if let failRead { throw failRead }
         return actual
     }
@@ -71,6 +74,7 @@ final class FakeBoard: BoardIO {
         writes.append("mode")
         initialIdle.append(initial)
         actual = BoardImage(light:to,picture:from.picture)
+        afterLight?()
         if let failAfter { throw failAfter }
     }
     func restoreFactoryPicture(from:BoardImage) throws {
@@ -84,54 +88,39 @@ final class FakeBoard: BoardIO {
 }
 
 func continuousChecks() throws {
-    let root = try tempFolder()
-    defer { try? FileManager.default.removeItem(at:root) }
-    let store = LocalStore(at:root)
     let board = FakeBoard()
     let date = Date()
-    var session = try store.begin(on:board,now:date)
-    equal(try store.session(),session)
-    rejects(.pending) { _ = try store.begin(on:board,now:date+5) }
+    var session = try LightingSession(beginningOn:board,now:date)
     check(board.writes.isEmpty)
+    rejects(.inactive) { try session.pulse(on:board,dark:[0,3,3]) }
     var cfg = Configuration()
     let clear = Frame(cfg,active:[])
-    check(try session.display(clear,on:board,now:date,persist:store.record))
+    check(try session.display(clear,on:board))
     equal(board.actual.light,[19,2,4,4,255,255,255])
     equal(board.actual.picture,Frame.factoryPicture)
-    check(try !session.display(clear,on:board,now:date,persist:store.record))
+    check(try !session.display(clear,on:board))
     let expected = 1
-    for offset in [0.0, 28800.0, 604800.0, -1.0] {
-        for (i,mask) in [1,3,2,6,7,5,4,0].enumerated() {
-            let now = date + offset + Double(i)*0.2
+    for _ in 0..<4 {
+        for mask in [1,3,2,6,7,5,4,0] {
             let active = Set(Origin.allCases.enumerated().compactMap{ mask & (1 << $0.offset) != 0 ? $0.element : nil })
             let frame = Frame(cfg, active:active)
-            check(try !session.display(frame,on:board,now:now,persist:store.record))
+            check(try !session.display(frame,on:board))
             try session.pulse(on:board,dark:frame.pulseLevels)
-            equal(try store.session(),session)
+            equal(session.confirmed,board.actual)
             equal(session.used,expected)
             equal(board.actual.light,frame.light)
             equal(board.actual.picture,Frame.factoryPicture)
-            check(try !session.display(frame,on:board,now:now,persist:store.record))
+            check(try !session.display(frame,on:board))
             equal(session.used,expected)
         }
     }
     equal(session.used,1)
     equal(session.pictures,0)
     equal(session.modes,1)
-    let receipt = try store.restore(on:board,now:date+242)
-    equal(board.actual,.baseline)
-    equal(receipt.used,1)
-    equal(receipt.pictures,0)
-    equal(receipt.modes,2)
-    equal(try store.previous(),receipt)
-    equal(try store.session(),nil)
-    try store.canStart()
-    rejects(.inactive) { _ = try store.restore(on:board,now:date+242) }
-    // Re-enable at once. Even repeated pulse changes cannot increment mode/image counters.
-    session = try store.begin(on:board,now:date+242)
-    rejects(.pending) { try session.pulse(on:board,dark:[0,3,3]) }
-    check(try session.display(clear,on:board,now:date+242,persist:store.record))
-    equal(board.actual.light,[19,2,4,4,255,255,255])
+    // Reopening on the active bars should not save the same mode again.
+    session = try LightingSession(beginningOn:board,now:date+242)
+    check(try !session.display(clear,on:board))
+    equal(session.modes,0)
     equal(board.initialIdle.last,[3,3,3])
     equal(board.actual.picture,Frame.factoryPicture)
     let snapshot = session, writes = board.writes
@@ -140,7 +129,7 @@ func continuousChecks() throws {
     }
     equal(board.levels.count,4096+32)
     equal(snapshot,session)
-    equal(try store.session(),snapshot)
+    equal(board.actual,snapshot.confirmed)
     equal(writes,board.writes)
     // Changing standby is an immediate temporary command; it does not commit a mode.
     var standby = cfg
@@ -148,13 +137,13 @@ func continuousChecks() throws {
         standby.idleDark = dark
         var e = Effects()
         e.update(standby,active:[])
-        check(try !session.display(e.target!,on:board,now:date+243,persist:store.record))
+        check(try !session.display(e.target!,on:board))
         try session.pulse(on:board,dark:e.next(at:0,confirmed:board.actual)!)
         equal(board.levels.last,dark ? [3,3,3] : [0,0,0])
         equal(snapshot,session)
         equal(writes,board.writes)
     }
-    equal(session.pictures,0); equal(session.modes,1)
+    equal(session.pictures,0); equal(session.modes,0)
     for wrong:[UInt8] in [[],[3,3],[4,0,0],[0,3,3,3]] {
         rejects(.unsupported) { try session.pulse(on:board,dark:wrong) }
     }
@@ -165,128 +154,119 @@ func continuousChecks() throws {
     board.actual = .baseline
     rejects(.external) { try session.pulse(on:board,dark:[0,0,3]) }
     board.actual = saved
-    equal(try store.restore(on:board,now:date+244).pictures,0)
-    equal(board.actual,.baseline)
-    // Brightness changes persist a mode, never a picture.
-    session = try store.begin(on:board,now:date+245)
-    try session.display(Frame(cfg,active:[.codex]),on:board,now:date+246,persist:store.record)
+    // Only a real brightness or color change needs a mode setting.
+    check(try !session.display(Frame(cfg,active:[.codex]),on:board))
     cfg.brightness = 2
-    try session.display(Frame(cfg,active:[.wechat]),on:board,now:date+247,persist:store.record)
+    try session.display(Frame(cfg,active:[.wechat]),on:board)
     equal(board.actual.light[2],2)
     equal(session.pictures,0)
-    equal(session.modes,2)
+    equal(session.modes,1)
     cfg.base=RGB(0xAA8800)
-    try session.display(Frame(cfg,active:[]),on:board,now:date+247,persist:store.record)
+    try session.display(Frame(cfg,active:[]),on:board)
     equal(session.pictures,0)
-    equal(session.modes,3)
+    equal(session.modes,2)
     equal(board.actual.picture,Frame.factoryPicture)
-    _ = try store.restore(on:board,now:date+248)
-    equal(board.actual,.baseline)
+    equal(board.actual,session.confirmed)
+    equal(board.writes,["mode","mode","mode"])
 }
 
 func interruptionChecks() throws {
-    let board = FakeBoard(), now = Date()
-    let active = Frame(Configuration(),active:[.codex])
+    let board = FakeBoard(), now=Date()
+    let frame = Frame(Configuration(),active:[.codex])
     let root = try tempFolder()
     defer { try? FileManager.default.removeItem(at:root) }
     let store = LocalStore(at:root)
-    board.actual = board.actual.displaying(active)
-    rejects(.baseline) { _ = try store.begin(on:board,now:now) }
-    board.actual = .baseline
+    let adapter = DeviceSession(store:store,connect:{board})
     board.location = 0
-    rejects(.port) { _ = try store.begin(on:board,now:now) }
+    equal(adapter.run(.start).problem,.port)
     board.location = 42
-    var session = try store.begin(on:board,now:now)
+    var reads=0
+    board.onRead = {
+        reads+=1
+        if reads==2 {board.actual=BoardImage(light:[8,2,4,7,1,2,3],picture:Frame.factoryPicture)}
+    }
+    equal(adapter.run(.start).problem,.baseline)
+    board.onRead = nil
+    var session = try LightingSession(beginningOn:board,now:now)
     for error in [DeviceProblem.offline,.secure,.busy,.permission] {
         board.failRead = error
-        rejects(error) { try session.display(active,on:board,now:now,persist:store.record) }
+        rejects(error) { try session.display(frame,on:board) }
     }
     board.failRead = nil
     board.location = 7
-    rejects(.port) { try session.display(active,on:board,now:now,persist:store.record) }
+    rejects(.port) { try session.display(frame,on:board) }
     board.location = 42
     check(board.writes.isEmpty)
-    equal(session.used,0)
-    board.failAfter = .partial
-    rejects(.partial) { try session.display(active,on:board,now:now,persist:store.record) }
-    check(try store.session()?.intent != nil)
+    check(adapter.run(.start).verified)
+    board.failAfter = .unverified
+    equal(adapter.run(.apply,frame:frame).problem,.unverified)
     equal(board.writes,["mode"])
-    board.failAfter = nil
-    rejects(.pending) { try session.display(active,on:board,now:now+100,persist:store.record) }
+    board.failAfter=nil
+    equal(adapter.run(.apply,frame:frame).problem,.inactive)
+    equal(try store.legacySession(),nil)
+    // No unconfirmed transaction may replay. A fresh start sees the actual mode.
+    check(adapter.run(.start).verified)
+    check(!adapter.run(.apply,frame:frame).changed)
+    let previous=board.actual
+    board.actual=BoardImage(light:previous.light,picture:[UInt8](repeating:99,count:384))
+    equal(adapter.run(.monitor).problem,.external)
+    equal(adapter.run(.stop,frame:frame).changed,false)
     equal(board.writes,["mode"])
-    let interrupted = board.actual
-    board.actual = BoardImage(light:[8,2,4,7,1,2,3],picture:board.actual.picture)
-    rejects(.external) { _ = try store.restore(on:board,now:now+200) }
-    equal(board.writes,["mode"])
-    board.actual = interrupted
-    _ = try store.restore(on:board,now:now+201)
-    equal(board.writes,["mode","mode"])
-    equal(board.actual,.baseline)
-    let newStart = now+30000
-    var next = try store.begin(on:board,now:newStart)
-    rejects(.backup) { try next.display(active,on:board,now:newStart) { _ in throw DeviceProblem.backup } }
-    equal(board.writes.count,2)
-    var recovered = try store.session()!
-    try recovered.display(active,on:board,now:newStart,persist:store.record)
-    equal(board.actual,.baseline.displaying(active))
-    let last = board.actual
-    board.actual = BoardImage(light:last.light,picture:Array(repeating:0,count:384))
-    rejects(.external) { try recovered.verify(board) }
-    board.actual = last
-    _ = try store.restore(on:board,now:newStart+9)
-    equal(board.actual,.baseline)
-    equal(Array(board.writes.suffix(2)),["mode","mode"])
-    check(try store.session() == nil)
     let broken = root.appendingPathComponent("mk870-1056-v201.json")
     try Data("not-json".utf8).write(to:broken)
     rejects(.backup) { try store.canStart() }
-    rejects(.backup) { _ = try store.restore(on:board,now:newStart+30000) }
+    rejects(.backup) { _ = try store.restore(on:board,now:now) }
 }
 
 func sessionChecks() throws {
     let root = try tempFolder()
     defer { try? FileManager.default.removeItem(at:root) }
     let store = LocalStore(at:root)
-    let board = FakeBoard()
-    var time = Date()
+    let board=FakeBoard()
+    let cfg=Configuration()
+    let frame=Frame(cfg,active:[.wechat])
     var blocked: DeviceProblem?
-    let adapter = DeviceSession(store:store,connect:{
-        if let blocked { throw blocked }
+    var first:DeviceSession?=DeviceSession(store:store,connect:{
+        if let blocked {throw blocked}
         return board
-    },clock:{time})
-    let cfg = Configuration()
-    let a = Frame(cfg,active:[.feishu])
-    let b = Frame(cfg,active:[.wechat])
-    equal(adapter.run(.check).problem,nil)
+    })
+    let second=DeviceSession(store:store,connect:{board})
+    check(first!.run(.check).verified)
     check(board.writes.isEmpty)
-    equal(adapter.run(.apply,frame:a).problem,.pending)
-    equal(adapter.run(.start).session?.used,0)
-    equal(adapter.run(.start).problem,.pending)
+    equal(first!.run(.apply,frame:frame).problem,.inactive)
+    check(first!.run(.start).verified)
+    equal(first!.run(.start).problem,.busy)
+    equal(second.run(.start).problem,.busy)
     blocked = .secure
-    equal(adapter.run(.apply,frame:a).problem,.secure)
+    equal(first!.run(.apply,frame:frame).problem,.secure)
     blocked = .offline
-    equal(adapter.run(.apply,frame:b).problem,.offline)
+    equal(first!.run(.apply,frame:frame).problem,.offline)
     check(board.writes.isEmpty)
-    blocked = nil
-    let applied = adapter.run(.apply,frame:b)
+    blocked=nil
+    let applied=first!.run(.apply,frame:frame)
     check(applied.changed && applied.verified)
-    equal(board.actual.picture,Frame.factoryPicture)
+    try first!.pulse(frame.pulseLevels)
+    blocked = .offline
+    equal(first!.run(.stop,frame:frame).problem,.offline)
+    blocked=nil
+    // Offline stop still releases ownership, including after unexpected exit.
+    check(second.run(.start).verified)
+    check(second.run(.stop,frame:frame).verified)
+    check(first!.run(.start).verified)
+    first=nil
+    check(second.run(.start).verified)
+    check(second.run(.monitor).verified)
+    check(!second.run(.apply,frame:frame).changed)
+    try second.pulse(frame.pulseLevels)
+    let stopped=second.run(.stop,frame:frame)
+    check(stopped.changed && stopped.verified)
+    equal(board.levels.last,frame.idleLevels)
+    equal(stopped.receipt?.modes,0)
     equal(board.writes,["mode"])
-    time += 20
-    check(!adapter.run(.apply,frame:b).changed)
-    equal(board.writes,["mode"])
-    let newApp = DeviceSession(store:store,connect:{board},clock:{time})
-    equal(newApp.run(.check).problem,.pending)
-    equal(newApp.run(.apply,frame:a).problem,.pending)
-    board.failRead = .secure
-    equal(newApp.run(.restore).problem,.secure)
-    equal(board.writes.count,1)
-    board.failRead = nil
-    let restored = newApp.run(.restore)
-    equal(restored.receipt?.used,1)
-    equal(board.actual,.baseline)
-    equal(adapter.run(.apply,frame:a).problem,.pending)
-    equal(board.writes.count,2)
+    equal(try store.legacySession(),nil)
+    equal(try store.previous(),nil)
+    rejects(.inactive){try second.pulse(frame.pulseLevels)}
+    equal(second.run(.restore).problem,.inactive)
 }
 
 func effectChecks() throws {
@@ -348,7 +328,7 @@ func effectChecks() throws {
     let board = FakeBoard()
     let store = LocalStore(at:root)
     let controller = DeviceSession(store:store,connect:{board})
-    rejects(.pending) { try controller.pulse(clear) }
+    rejects(.inactive) { try controller.pulse(clear) }
     check(controller.run(.start).verified)
     check(controller.run(.apply,frame:initial).verified)
     try controller.pulse([3,3,0])
@@ -357,8 +337,9 @@ func effectChecks() throws {
     board.failBefore = nil
     try controller.pulse([0,0,3])
     equal(board.levels,[[3,3,0],[0,0,3]])
-    check(controller.run(.restore).verified)
-    equal(board.actual,.baseline)
-    rejects(.pending) { try controller.pulse(clear) }
-    equal(board.writes,["mode","mode"])
+    check(controller.run(.stop,frame:initial).verified)
+    equal(board.actual,bars)
+    equal(board.levels.last,clear)
+    rejects(.inactive) { try controller.pulse(clear) }
+    equal(board.writes,["mode"])
 }

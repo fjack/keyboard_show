@@ -26,6 +26,7 @@ import MacSignals
     private var until = Date.distantPast
     private var messageUntil = Date.distantPast
     private var waitingForRetry=false
+    private var pendingCleanup=false
     private var inactive=false
     private var ending=false
     private var secure=false
@@ -38,9 +39,11 @@ import MacSignals
     }
     var status:String {
         if !issue.isEmpty {return issue}
+        if secure && pendingCleanup && !preferences.enabled {return "安全输入结束后自动应用按键设置"}
         if !preferences.enabled {return "未开启，三个键保留原有功能"}
         if !preferences.hasBindings {return "请为至少一个键选择应用"}
-        if inactive || secure {return "系统安全输入或锁屏期间不启动应用"}
+        if inactive {return "锁屏期间暂停按键启动"}
+        if secure {return "macOS 安全输入已开启，按键启动将在结束后自动恢复"}
         if ready {return "已连接 MK870，单按即可打开或切换应用"}
         return "等待连接有线 MK870"
     }
@@ -60,7 +63,7 @@ import MacSignals
         refreshApps()
         do {
             mapping=ShortcutMapping(store:store)
-            try mapping?.restore()
+            pendingCleanup=true
             preferences=try store.launchPreferences()
         } catch {fail("按键启动设置或恢复记录异常，请检查后重试。");return}
         check(secure:ks_secure() != 0,force:true)
@@ -89,10 +92,13 @@ import MacSignals
         waitingForRetry=false
         issue=""
         check(secure:ks_secure() != 0,force:true)
-        if issue.isEmpty {tell(value.enabled ? "按键设置已保存在这台 Mac 上" : "已关闭按键启动并恢复原有按键功能")}
+        if issue.isEmpty {
+            if pendingCleanup {tell("已保存，安全输入结束后自动应用按键设置")}
+            else {tell(value.enabled ? "按键设置已保存在这台 Mac 上" : "已关闭按键启动并恢复原有按键功能")}
+        }
     }
     func retry() {
-        guard !sample,!ending else {return}
+        guard !sample,!ending,!inactive,!secure,ks_secure()==0 else {return}
         waitingForRetry=false
         issue=""
         guard disconnect() else {return}
@@ -128,7 +134,13 @@ import MacSignals
         latch=LaunchLatch()
         connectedKeys=[]
         if ready {ready=false}
-        do {try mapping?.restore();return true}
+        pendingCleanup=true
+        if ks_secure() != 0 {return true}
+        return cleanMappings()
+    }
+    private func cleanMappings() -> Bool {
+        do {try mapping?.restore();pendingCleanup=false;return true}
+        catch DeviceProblem.secure {return false}
         catch {fail("未能恢复两个亮度键，请接回原键盘并重试。");return false}
     }
     func check(secure nowSecure:Bool,force:Bool = false) {
@@ -141,15 +153,21 @@ import MacSignals
             latch=LaunchLatch()
             generation &+= 1
             objectWillChange.send()
+            if let observer {ks_shortcut_protect(observer,secure ? 1 : 0)}
             if secure {endTest();return}
             verifyAt = .distantPast
         }
-        guard !secure,!inactive,!waitingForRetry,!wanted.isEmpty else {return}
+        guard !secure,!inactive,!waitingForRetry else {return}
+        if pendingCleanup && !cleanMappings() {return}
+        guard !wanted.isEmpty else {return}
         guard force || now>=verifyAt else {return}
         verifyAt=now.addingTimeInterval(3)
         if let observer {
-            if ks_shortcut_check(observer)==KS_OK {
+            let state = ks_shortcut_check(observer)
+            if state == KS_SECURE {return}
+            if state == KS_OK {
                 do {try mapping?.verify()}
+                catch DeviceProblem.secure {return}
                 catch {
                     if disconnect(){fail("检测到其他键盘映射变化，已保留外部设置，请核对后重试。")}
                 }
@@ -184,6 +202,7 @@ import MacSignals
             issue=""
         } catch {
             guard disconnect() else {return}
+            if (error as? DeviceProblem) == .secure || pendingCleanup {return}
             if let problem=error as? ShortcutMappingIssue, problem == .conflict {
                 fail("ScrLk 或 Pause 已有自定义映射，已保留原设置。取消冲突绑定后重试。")
             } else if ks_secure()==0 {
@@ -192,7 +211,7 @@ import MacSignals
         }
     }
     func beginTest(){
-        guard ready,!inactive,!secure,!sample else {return}
+        guard ready,!inactive,!secure,!sample,ks_secure()==0 else {return}
         detected=[]
         testing=true
         result=""
@@ -236,6 +255,7 @@ import MacSignals
             DispatchQueue.main.async {
                 guard let self else {return}
                 self.launching.remove(app)
+                guard !self.ending,!self.inactive,!self.secure,ks_secure()==0 else {return}
                 if let running, error == nil, running.bundleIdentifier == app.bundleID {
                     if running.isHidden { running.unhide() }
                 } else {

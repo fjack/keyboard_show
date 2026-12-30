@@ -51,6 +51,17 @@ int main(void) {
     assert(ks_light_set(NULL,bars,light,7,levels,3)==KS_UNSUPPORTED);
     assert(ks_light_set(NULL,light,bars,7,levels,3)==KS_DISCONNECTED);
     assert(ks_light_set(NULL,bars,light,7,NULL,0)==KS_DISCONNECTED);
+    // Presets are allowed as the expected state of a switch to bars, never
+    // as arbitrary output. This includes mode 15 and its second bank.
+    uint8_t circle[7]={15,4,4,0x17,255,69,245};
+    assert(ks_light_set(NULL,circle,bars,7,levels,3)==KS_DISCONNECTED);
+    assert(ks_light_set(NULL,bars,circle,7,NULL,0)==KS_UNSUPPORTED);
+    assert(ks_light_set(NULL,circle,light,7,NULL,0)==KS_UNSUPPORTED);
+    assert(ks_encode_light(circle,7,out,64)==KS_UNSUPPORTED);
+    for(unsigned n=0;n<256;n++){
+        circle[0]=(uint8_t)n;
+        assert(ks_light_set(NULL,circle,bars,7,levels,3)==(n<=19?KS_DISCONNECTED:KS_UNSUPPORTED));
+    }
     assert(ks_registry_id(NULL)==KS_UNEXPECTED);
     assert(ks_encode_columns(NULL,3,out,64)==KS_UNEXPECTED);
     assert(ks_encode_columns(levels,3,NULL,64)==KS_UNEXPECTED);

@@ -79,10 +79,10 @@ body=body.replace('<h2 id="signals">',picture('shortcuts','启动键跟随提醒
 body=body.replace('<h2 id="privacy">','<details><summary>查看运行设置和设备自检界面</summary>'+picture('settings','运行设置 · 每列三键，标准节奏，登录时打开默认关闭')+picture('device','设备自检 · 示例状态仅供界面说明')+'</details><h2 id="privacy">')
 html='''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';img-src data:;style-src 'unsafe-inline';base-uri 'none'"><title>Keyboard Show · MK870 使用说明</title><style>'''+css+'''</style></head><body><main>
 <header><img alt="" src="'''+image('.build/local/KeyboardShow.iconset/icon_128x128.png')+'''"><strong>Keyboard Show</strong><em>by xiaoxin</em><small>MK870 · macOS · v'''+version+'''</small></header>
-<nav><a href="#start">设置灯光</a><a href="#arrows">方向灯</a><a href="#launch">按键启动</a><a href="#signals">判断提醒</a><a href="#privacy">系统权限</a><a href="#restore-help">关闭与恢复</a><a href="#evidence">设备记录</a></nav>
+<nav><a href="#start">设置灯光</a><a href="#arrows">方向灯</a><a href="#launch">按键启动</a><a href="#signals">判断提醒</a><a href="#privacy">系统权限</a><a href="#restore-help">关闭和重连</a><a href="#evidence">设备记录</a></nav>
 <div class="hero"><h1>看哪一列闪，按顶键打开应用</h1><p>默认九键待机熄灭，有提醒的列闪白。打开「按键启动」后，单按该列最上方的键即可切换应用。</p>
 <div class="lights"><span><b style="background:#ffffff">左列</b>Codex 待回答</span><span><b style="background:#ffffff">中列</b>飞书未读</span><span><b style="background:#ffffff">右列</b>微信未读</span></div></div>
 <article>'''+intro+picture('idle','无提醒时，右上九键熄灭，方向键保持纯白')+picture('live','界面示例 · Codex 和微信有提醒，飞书一列熄灭')+body+'''
-<h2 id="evidence">设备记录</h2><details><summary>展开实机证据、板载存储判断与恢复边界</summary>'''+device+'''</details></article>
+<h2 id="evidence">设备记录</h2><details><summary>查看实机验证、板载存储和关闭行为</summary>'''+device+'''</details></article>
 <footer>Keyboard Show　·　有线 MK870 1056 / 2.01　·　此页可离线阅读</footer></main></body></html>'''
 (out/'Keyboard-Show.html').write_text(html)

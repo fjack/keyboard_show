@@ -53,7 +53,7 @@ struct LaunchPage: View {
                     Text("按键启动").font(.system(size:17,weight:.bold))
                     Text("MK870   /   USB").font(.system(size:12,weight:.medium,design:.rounded)).foregroundStyle(Color(0x9FB2CB))
                     Spacer()
-                    Text(prefs.enabled ? "已开启" : "已关闭").font(.system(size:13,weight:.medium))
+                    Text(prefs.enabled ? (model.secure ? "安全输入中" : "已开启") : "已关闭").font(.system(size:13,weight:.medium))
                     Toggle("启用按键启动",isOn:Binding(get:{prefs.enabled},set:{ value in
                         var next=prefs; next.enabled=value;launcher.save(next)
                     })).toggleStyle(.switch).labelsHidden().tint(Color.action)
@@ -84,6 +84,7 @@ struct LaunchPage: View {
                     Spacer()
                     if launcher.needsRetry {
                         Button("重新检查"){launcher.retry()}.buttonStyle(.plain).foregroundStyle(.white)
+                            .disabled(model.secure)
                     }
                 }.padding(.horizontal,16).frame(height:39).background(.black.opacity(0.2),in:RoundedRectangle(cornerRadius:9))
             }.padding(.horizontal,23).padding(.bottom,19)

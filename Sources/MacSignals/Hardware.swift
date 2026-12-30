@@ -24,7 +24,6 @@ public final class MK870: BoardIO {
         }
     }
     public static func inventory() throws {
-        guard ks_secure() == 0 else { throw DeviceProblem.secure }
         var matches: Int32 = 0
         try check(ks_inventory(&matches))
         guard matches == 1 else { throw DeviceProblem.ambiguous }
@@ -53,7 +52,15 @@ public final class MK870: BoardIO {
         // ks_board_read verifies the same light parameters at both boundaries.
         var light = [UInt8](repeating:0,count:7)
         var image = [UInt8](repeating:0,count:384)
-        try Self.check(ks_board_read(handle,&light,7,&image,384))
+        let result = ks_board_read(handle,&light,7,&image,384)
+        if result == KS_UNSUPPORTED {
+            // The high nibble can select a wave direction beyond the three
+            // picture banks. Do not issue a picture read for such directions.
+            let current = try readLight()
+            guard current[3] >> 4 > 2, try readLight() == current else { throw DeviceProblem.external }
+            return BoardImage(light:current,picture:[])
+        }
+        try Self.check(result)
         return BoardImage(light:light,picture:image)
     }
     public func light(from: BoardImage, to: [UInt8], initial:[UInt8]) throws {
@@ -63,7 +70,7 @@ public final class MK870: BoardIO {
         try Self.check(ks_light_set(handle,from.light,to,7,initial,initial.count))
     }
     public func columns(from: BoardImage, dark: [UInt8]) throws {
-        guard from.valid, from.light[0] == 19, dark.count == 3 else { throw DeviceProblem.unsupported }
+        guard from.isReminder, dark.count == 3 else { throw DeviceProblem.unsupported }
         try Self.check(ks_columns_set(handle,from.light,7,dark,3))
     }
     public func restoreFactoryPicture(from: BoardImage) throws {

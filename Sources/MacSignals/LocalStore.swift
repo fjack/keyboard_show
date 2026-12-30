@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import SignalCore
 
 public struct LocalStore: Sendable {
@@ -72,29 +73,31 @@ public struct LocalStore: Sendable {
         try FileManager.default.removeItem(at:file(shortcutJournal))
     }
     private let journal = "mk870-1056-v201.json"
-    public func session() throws -> LightingSession? {
-        guard let session = try load(LightingSession.self,from:journal) else { return nil }
+    public func legacySession() throws -> LegacyLightingSession? {
+        guard let session = try load(LegacyLightingSession.self,from:journal) else { return nil }
         guard session.valid else { throw DeviceProblem.backup }
         return session
     }
-    public func record(_ session: LightingSession) throws {
+    private func record(_ session: LegacyLightingSession) throws {
         guard session.valid else { throw DeviceProblem.backup }
         try save(session,to:journal)
     }
     public func previous() throws -> Receipt? { try load(Receipt.self,from:"latest.json") }
     public func canStart() throws {
-        guard try session() == nil else { throw DeviceProblem.pending }
+        guard try legacySession() == nil else { throw DeviceProblem.pending }
     }
     public func rememberConnection(_ on:Bool) throws { try save(on,to:"connection.json") }
     public func reconnect() throws -> Bool { try load(Bool.self,from:"connection.json") ?? false }
-    public func begin(on board:BoardIO,now:Date) throws -> LightingSession {
-        try canStart()
-        let session = try LightingSession(beginningOn:board,now:now)
-        try record(session)
-        return session
+    // A kernel lock replaces the former persistent "active" journal. The
+    // zero-length file contains no lighting data. The OS releases it on exit.
+    func claimLighting() throws -> LightingLease {
+        try prepare()
+        return try LightingLease(file("lighting.lock").path)
     }
     public func restore(on board:BoardIO,now:Date) throws -> Receipt {
-        guard var session = try session() else { throw DeviceProblem.inactive }
+        let claim = try claimLighting()
+        defer { withExtendedLifetime(claim) {} }
+        guard var session = try legacySession() else { throw DeviceProblem.inactive }
         try session.restore(on:board,persist:record)
         let receipt = Receipt(start:session.started, finish:now, used:session.used,
                               pictures:session.pictures, modes:session.modes)
@@ -107,4 +110,23 @@ public struct LocalStore: Sendable {
 public struct Receipt: Codable, Equatable, Sendable {
     public let start,finish: Date
     public let used,pictures,modes: Int
+}
+
+final class LightingLease {
+    private let fd:Int32
+    init(_ path:String) throws {
+        let file = open(path,O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW,0o600)
+        guard file >= 0 else { throw DeviceProblem.backup }
+        var meta = stat()
+        guard fstat(file,&meta) == 0, meta.st_uid == getuid(), meta.st_mode & S_IFMT == S_IFREG else {
+            close(file)
+            throw DeviceProblem.backup
+        }
+        guard flock(file,LOCK_EX | LOCK_NB) == 0 else {
+            close(file)
+            throw DeviceProblem.busy
+        }
+        fd = file
+    }
+    deinit { close(fd) }
 }

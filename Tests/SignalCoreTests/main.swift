@@ -43,9 +43,11 @@ scenario("v1 settings migration, no colour overrides, legacy recovery only") { t
 scenario("badges, unknown grace, aggregation, queue x100") { signalChecks() }
 scenario("continuous blinking, multi-source changes and temporary packets") { try effectChecks() }
 scenario("HID identity whitelist and exact 7-page wire layout") { try wireChecks() }
-scenario("unlimited updates, immediate reconnect, 4096 temporary frames and rollback") { try continuousChecks() }
+scenario("unlimited updates, immediate reconnect, 4096 temporary frames and no rollback") { try continuousChecks() }
 scenario("interruptions, wrong device, manual changes, crash recovery") { try interruptionChecks() }
-scenario("cold launch, secure input, unplug, reconnect and restore") { try sessionChecks() }
+scenario("start on any preset, cross-bank reads, standby-only stop and restart") { try presetChecks() }
+scenario("protected input, colour change deferred, three independent live reminders") { try protectedLightingChecks() }
+scenario("cold launch, secure input, unplug, reconnect and release") { try sessionChecks() }
 scenario("read-only Codex projection with synthetic databases") { try codexChecks() }
 print("\(count) assertions / \(failures) failures")
 exit(failures == 0 ? 0 : 1)

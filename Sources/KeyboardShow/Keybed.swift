@@ -142,7 +142,7 @@ struct KeyboardPreview: View {
                             Divider().frame(height:12).overlay(.white.opacity(0.25))
                             Text("提醒不保存灯图").font(.system(size:12)).foregroundStyle(Color(0xBBCBE0))
                         }.padding(.horizontal,13).frame(height:30).background(.black.opacity(0.25),in:RoundedRectangle(cornerRadius:10))
-                        .help("进入或退出联动、更改灯色或亮度会保存模式。日常提醒只发临时信号。")
+                        .help("切换到提醒模式、更改灯色或亮度会保存模式。提醒只发临时信号，退出时保留待机灯光。")
                         Spacer()
                         ArrowMaster(model:model)
                     }

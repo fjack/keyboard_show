@@ -36,5 +36,6 @@ int ks_shortcut_column(unsigned page, unsigned usage);
 int ks_shortcut_open(ks_shortcuts **out, ks_shortcut_handler callback, void *context);
 uint32_t ks_shortcut_location(ks_shortcuts *watcher);
 int ks_shortcut_check(ks_shortcuts *watcher);
+void ks_shortcut_protect(ks_shortcuts *watcher, int blocked);
 void ks_shortcut_close(ks_shortcuts *watcher);
 #endif

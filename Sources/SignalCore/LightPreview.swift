@@ -22,7 +22,7 @@ public struct LightPreview: Equatable, Sendable {
     }
 
     public init?(confirmed image:BoardImage, active:Frame, levels:[UInt8]?) {
-        guard image.valid, image.light[0] != 13 else { return nil }
+        guard image.isReminder || (image.valid && image.light[0] == 1 && image.light[3] == 7) else { return nil }
         let light = image.light
         brightness = Int(light[2])
         base = RGB(red:light[4],green:light[5],blue:light[6])
