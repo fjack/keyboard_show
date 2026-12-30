@@ -1,0 +1,4 @@
+module KeyboardHID {
+    header "KeyboardHID.h"
+    export *
+}

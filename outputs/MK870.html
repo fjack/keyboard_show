@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'">
+<title>Keyboard Show · MK870 单色提醒灯预览</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#1c2738;background:#eef1f5;font:15px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+main{width:min(1120px,92%);margin:clamp(22px,5vh,64px) auto 30px}
+button,select,input{font:inherit;cursor:pointer;color:inherit}button{border:0;background:none;padding:0}button:focus-visible,select:focus-visible,label:focus-within{outline:3px solid #106dd2;outline-offset:4px}
+header,.between,.entry,.pick,.foot,.tools{display:flex;align-items:center;justify-content:space-between;gap:12px}
+h1{margin:0;font-size:clamp(25px,3vw,36px);line-height:1.2;letter-spacing:-1px}h1 b{font-weight:690;letter-spacing:-1.4px}p{margin:0}header p{margin-top:8px;color:#566476;font-size:14px}.tools button{background:#fff;padding:8px 15px;border-radius:9px;border:1px solid #dce1e8;font-size:14px;font-weight:550}
+.tools button:hover,select:hover{background:#f8fbff;border-color:#9aabba}
+#board{width:100%;margin:30px 0 34px;position:relative;aspect-ratio:19.35/7.35;container-type:inline-size;border-radius:1.8cqw;background:linear-gradient(174deg,#424c5b,#1a2431 76%);box-shadow:inset 0 2px 1px #75808a,0 5px #121a26,0 14px 14px -8px #101a2e66,0 28px 38px -24px #34425d6b;border:1px solid #222c3c}
+#plate{position:absolute;inset:0;filter:none}
+.key{--c:#ffffff;position:absolute;border-radius:.49cqw;background:linear-gradient(#323e4b 0%,#161f2c 85%);box-shadow:0 0 .45cqw color-mix(in srgb,var(--c) 70%,transparent),0 .14cqw .12cqw #050b17,inset 0 0 .12cqw var(--c);cursor:default;transition:background .15s, box-shadow .15s}
+.key span{position:absolute;inset:.21cqw .21cqw .43cqw;border-radius:.36cqw;display:grid;place-content:center;background:linear-gradient(168deg,#35404d,#27323f 61%);color:color-mix(in srgb,var(--c) 75%,#fff);text-shadow:0 0 .22cqw color-mix(in srgb,var(--c) 37%,transparent);font:540 1.21cqw/1 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;box-shadow:0 .12cqw .12cqw #0a101ca3,inset 0 .06cqw .16cqw #8396a87a}
+.key.small span{font-size:.88cqw}
+.key.on{z-index:2;background:var(--c);box-shadow:0 0 .98cqw var(--c),0 .22cqw .2cqw #111827}
+.key.on span{background:linear-gradient(158deg,color-mix(in srgb,var(--c) 68%,#fff),var(--c) 83%);color:var(--fg,#0b1420);text-shadow:none;font-weight:700}
+#board.assign .key{cursor:pointer}#board.assign .key:hover,#board.assign .key:focus-visible{outline:.22cqw solid white;outline-offset:.07cqw;z-index:3}
+#board.assign .key.chosen{outline:.22cqw dashed white;outline-offset:.09cqw}
+#board .key:disabled{opacity:1;-webkit-text-fill-color:currentColor}
+#board .key span{pointer-events:none}
+#label{color:#39485e;font-size:15px;font-weight:600}
+#cancel{color:#125aaf;font-size:14px}
+.rules{margin:14px 0 18px;background:#fff;border:1px solid #dce1e8;border-radius:16px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:21px 0}
+.entry{align-items:stretch;flex-direction:column;padding:0 clamp(14px,2.2vw,30px);gap:19px}
+.entry+.entry{border-left:1px solid #e0e6eb}
+h2{font-size:17px;font-weight:600;margin:0}.toggle{display:flex;align-items:center;flex:none;width:43px;height:25px;background:#aebac9;border-radius:30px;padding:3px}.toggle:before{content:"";border-radius:50%;width:19px;height:19px;background:white;box-shadow:0 1px 3px #1113;transition:transform .16s}
+.toggle[aria-checked=true]{background:#245b9e}.toggle[aria-checked=true]:before{transform:translateX(18px)}
+.pick{gap:8px;justify-content:flex-start}.color,.pos{background:#f3f6f9;border:1px solid #e3e8ee;border-radius:8px;height:38px;display:flex;align-items:center;gap:9px;padding:0 10px;position:relative;cursor:pointer;font:13px ui-monospace,Menlo,monospace}
+.color i{width:19px;height:19px;border-radius:5px;background:var(--c);box-shadow:inset 0 0 0 1px #12263b1a}.color input{position:absolute;inset:0;width:100%;height:100%;opacity:0}.pos{flex:1;justify-content:space-between;font:500 14px -apple-system,BlinkMacSystemFont,sans-serif;min-width:0}.pos:hover,.color:hover,.pos[aria-pressed=true]{background:#ecf4ff;border-color:#86b6eb}
+.pos span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pos svg{flex:none;width:14px;height:14px}
+.foot{color:#586677;font-size:13px;align-items:flex-start}.foot p:last-child{white-space:nowrap}
+[hidden]{display:none!important}
+@media(max-width:870px){main{width:94%}.entry{padding:0 12px}.pick{gap:6px}.color,.pos{padding:0 7px;font-size:12px;gap:6px}h2{font-size:15px}.toggle{zoom:.9}}
+@media(max-width:735px){main{width:92%}header,.foot{align-items:flex-start;flex-direction:column}.rules{display:block;padding:0 15px}.entry{padding:15px 0;gap:10px}.entry+.entry{border-left:none;border-top:1px solid #e0e6eb}.color,.pos{flex:1;padding:0 10px;font-size:14px;gap:10px}h2{font-size:16px}#board{margin:20px 0 26px}#label{font-size:14px}.tools button{font-size:13px;padding:6px 12px}.foot{gap:6px}.between{gap:6px}#cancel{white-space:nowrap}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+.panel{display:flex;flex-wrap:wrap;gap:10px 24px;margin-top:22px;align-items:center;font-size:13px;font-weight:500;color:#506279}
+.panel select{background:#fff;border:1px solid #d3dce6;border-radius:8px;margin-left:6px;color:#21334a;padding:6px 8px}
+#board{margin-top:18px} .key.group{cursor:pointer}
+.key.idle,.key.on.dim{background:#101722;box-shadow:0 .14cqw .12cqw #050b17;z-index:1}
+.key.idle span,.key.on.dim span{background:#192331;color:#778495;text-shadow:none}
+#baseControl{display:flex;flex-direction:row;align-items:center;gap:8px;font-size:13px}
+#baseControl .color{margin:0;height:32px;background:white}
+#baseControl i{width:17px;height:17px}
+#baseControl input{cursor:pointer}
+#baseHint{font-size:12px;flex-basis:100%;color:#a4540e}
+@media(max-width:735px){#baseControl{gap:8px}.panel{justify-content:flex-start}.panel select{height:32px}}
+
+#note{font-size:13px;color:#52647a;margin:9px 0 0;line-height:1.65}#note.demo{color:#144fa8;font-weight:550}.color:focus-within {outline:2px solid #2773dc;outline-offset:2px}
+.pos{font-size:13px;min-height:38px;height:auto}.pos span{white-space:normal;line-height:1.25;padding:5px 0}
+@media(max-width:1020px) and (min-width:736px){.pick{flex-direction:column;align-items:stretch}.entry{gap:10px}}
+@media(max-width:735px){.panel{gap:12px;align-items:start}.panel label{display:flex;flex-direction:column;gap:3px}.panel select{margin:0;font-size:12px;padding:5px}.color{flex:none;font-size:12px}.pos{font-size:12px}}
+.meaning{font:500 12px/1.4 -apple-system,sans-serif;color:#53667e;margin:0 0 -5px}#note{min-height:22px}
+h1{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+h1 b{font:700 clamp(30px,3.3vw,41px)/1.3 "Snell Roundhand","Apple Chancery",Baskerville,Georgia,serif;letter-spacing:0}
+h1 em{font:italic 600 15px/1.3 Baskerville,serif;color:#697b90;letter-spacing:0}
+h1 small{font:600 12px/1.3 -apple-system,sans-serif;letter-spacing:0;color:#445b77;background:#e0e7ef;border-radius:7px;padding:5px 10px}
+#arrows{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#arrows button{border:1px solid #d3dce6;background:white;color:#576986;font-size:13px;height:31px;min-width:32px;padding:0 6px;border-radius:7px}
+#arrows button[aria-pressed=true]{background:#245b9e;color:white;border-color:#245b9e}
+#arrows #master{min-width:49px;padding:0 10px;margin-left:1px}
+#board .key.group:hover{outline:2px solid rgba(255,255,255,.72);z-index:4}
+.meaning{margin:0;font-size:12px}.entry{gap:13px}
+@media(max-width:735px){h1{gap:4px 10px}h1 small{font-size:11px}header p{font-size:13px}#arrows{flex-basis:100%}#arrows button{min-width:28px;padding:0 5px}#arrows #master{min-width:42px;padding:0 5px}}
+</style>
+<main>
+<header><div><h1><b>Keyboard Show</b><em>by xiaoxin</em><small>MK870 · 离线预览</small></h1><p>点右上九键模拟提醒，点方向键切换待机灯。网页不会连接键盘或打开应用。</p></div>
+<div class="tools"><button id="all">清空提醒</button><button id="reset">恢复默认</button></div></header>
+<div class="panel">
+
+<label id="idleControl">九键待机<select id="idle"><option value="off">熄灭</option><option value="on">常亮</option></select></label>
+<label>每列键数<select id="count"><option>3</option><option>2</option><option>1</option></select></label>
+<label>节奏<select id="tempo"><option value="650">标准</option><option value="1000">舒缓</option><option value="450">醒目</option></select></label>
+<label id="baseControl"><span id="baseLabel">键盘闪烁色</span><span class="color"><i></i><span id="colorCode">#FFFFFF</span><input id="baseColor" aria-label="键盘底色" type="color" value="#ffffff"></span></label>
+<div id="arrows" role="group" aria-label="方向灯待机"><span>方向灯待机</span>
+<button data-arrow="↑">↑</button><button data-arrow="←">←</button><button data-arrow="↓">↓</button><button data-arrow="→">→</button><button id="master">全灭</button></div>
+<span id="baseHint" hidden>闪烁需要非黑色底色。请选择其他颜色。</span>
+</div>
+<div id="board" role="group" aria-label="MK870 87 键灯光布局"><div id="plate"></div></div>
+<div class="between"><p id="label" role="status"></p><button id="cancel" hidden>取消选键</button></div>
+<p id="note" aria-live="polite"></p>
+<section class="rules" aria-label="提醒设置"></section>
+<div class="foot"><p>点应用下的键位可换列。实体按键启动应用请在 Mac 版「按键启动」里设置。</p><p id="saved"></p></div>
+</main>
+<script>
+const $=s=>document.querySelector(s);
+let base='#ffffff';
+const defaults=[{name:'Codex 待输入',key:'PrtSc',on:false},{name:'飞书未读',key:'ScrLk',on:false},{name:'微信未读',key:'Pause',on:false}];
+const letters=s=>[...s],row=(y,keys,x=0)=>{
+ for(const k of keys){
+  const [key,w]=Array.isArray(k)?k:[k,1];
+  if(key){
+   const el=document.createElement('button');el.type='button';el.className='key'+(key.length>1?' small':'');
+   el.dataset.key=key;el.setAttribute('aria-label',key);el.title=key;
+   el.style.cssText='left:'+((x+.49)/19.35*100)+'%;top:'+((y+.48)/7.35*100)+'%;width:'+((w-.095)/19.35*100)+'%;height:'+(0.905/7.35*100)+'%';
+   const text=document.createElement('span');text.textContent=key==='Space'?'':key;el.append(text);
+   $('#plate').append(el);buttons.set(key,el);el.onclick=()=>arrowKeys.includes(key)?toggleArrow(key):assign(key)
+  }
+  x+=w
+ }
+};
+const buttons=new Map();
+row(0,['Esc','',['F1',1],'F2','F3','F4',['',.5],'F5','F6','F7','F8',['',.5],'F9','F10','F11','F12']);
+row(0,['PrtSc','ScrLk','Pause'],15.5);
+row(1.48,['`',...letters('1234567890-='),['Backspace',2]]);
+row(2.48,[['Tab',1.5],...letters('QWERTYUIOP[]'),['\\',1.5]]);
+row(3.48,[['Caps Lock',1.75],...letters("ASDFGHJKL;'"),['Enter',2.25]]);
+row(4.48,[['Shift',2.25],...letters('ZXCVBNM,./'),['R Shift',2.75]]);
+row(5.48,[['Ctrl',1.25],['Win',1.25],['Alt',1.25],['Space',6.25],['R Alt',1.25],['Fn',1.25],['Menu',1.25],['R Ctrl',1.25]]);
+row(1.48,['Ins','Home','PgUp'],15.5);row(2.48,['Del','End','PgDn'],15.5);
+row(4.48,['↑'],16.5);row(5.48,['←','↓','→'],15.5);
+const groups=[['PrtSc','Ins','Del'],['ScrLk','Home','End'],['Pause','PgUp','PgDn']];
+const groupOf=k=>groups.find(g=>g.includes(k)), head=k=>groupOf(k)?.[0];
+let selected=-1, rules=defaults.map(r=>({...r})), storageKey='mk870-offline-v2', step=0, timeout;
+const count=$('#count'),tempo=$('#tempo'),idle=$('#idle'),baseColor=$('#baseColor');
+const darkIdle=()=>idle.value==='off';
+const column=k=>darkIdle()?groupOf(k).slice(-Number(count.value)):groupOf(k).slice(0,Number(count.value));
+const arrowKeys=['↑','←','↓','→'],arrowColumns=[1,0,1,2];
+let arrows=15;
+function toggleArrow(key) {
+ const i=arrowKeys.indexOf(key);
+ if(i<0)return;
+ arrows^=1<<i;
+ if(i===0&&(arrows&1))arrows|=4;
+ if(i===2&&!(arrows&4))arrows&=~1;
+ if(arrows!==15)idle.value='off';
+ selected=-1;render();
+}
+document.querySelectorAll('[data-arrow]').forEach(b=>b.onclick=()=>toggleArrow(b.dataset.arrow));
+$('#master').onclick=()=>{arrows=arrows?0:15;if(!arrows)idle.value='off';selected=-1;render()};
+try{
+ const prior=JSON.parse(localStorage.getItem(storageKey)) || {};
+ const data=prior.rules;
+ if(/^#[0-9a-f]{6}$/i.test(prior.base)) baseColor.value=prior.base;
+ for(const select of [count,tempo,idle])if([...select.options].some(o=>o.value===prior[select.id])) select.value=prior[select.id];
+ if(darkIdle()&&Number.isInteger(prior.arrows)&&prior.arrows>=0&&prior.arrows<=15&&(!(prior.arrows&1)||prior.arrows&4))arrows=prior.arrows;
+ if(Array.isArray(data)&&data.length===3&&data.every(r=>r?.key&&head(r.key)===r.key&&typeof r.on==='boolean')&&new Set(data.map(r=>r.key)).size===3)
+ rules=rules.map((r,i)=>({...r,key:data[i].key,on:data[i].on}));
+}catch{}
+const controls=rules.map((r,i)=>{
+ const el=document.createElement('div');el.className='entry';
+ el.innerHTML='<div class="between"><h2></h2><button class="toggle" role="switch"></button></div><span class="meaning"></span><div class="pick"><button class="pos"><span></span><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"><path d="M3 17l4-1 10-10-3-3L4 13zM12 5l3 3"/></svg></button></div>';
+ $('.rules').append(el);
+ const find=s=>el.querySelector(s),toggle=find('.toggle'),pos=find('.pos');
+ find('h2').textContent=r.name;
+ toggle.setAttribute('aria-label','模拟'+r.name);toggle.onclick=()=>{rules[i].on=!rules[i].on;render()};
+ pos.onclick=()=>{selected=selected===i?-1:i;render();if(selected!==-1&&innerWidth<=735)$('#board').scrollIntoView({block:'center'})};
+ return {toggle,pos,find}
+});
+function assign(key){
+ key=head(key);if(!key)return;
+ if(selected<0){const r=rules.find(v=>v.key===key);r.on=!r.on;render();return}
+ const other=rules.findIndex(r=>r.key===key);
+ if(other>=0)rules[other].key=rules[selected].key;
+ const curr=selected;rules[curr].key=key;selected=-1;render();controls[curr].pos.focus({preventScroll:true});
+}
+function ink(c){let [r,g,b]=c.slice(1).match(/../g).map(x=>parseInt(x,16));return .299*r+.587*g+.114*b<126?'white':'#0b1420'}
+function draw(){
+ const assigning=selected>=0;
+ buttons.forEach((el,key)=>{
+  const group=groupOf(key),rule=rules.find(r=>r.key===head(key));
+  const arrow=arrowKeys.indexOf(key);
+  const related=arrow<0 ? undefined : rules.find(r=>r.key===groups[arrowColumns[arrow]][0]);
+  const on=!!rule?.on && column(key).includes(key);
+  const dim=on&&(step%2===1)===darkIdle();
+  const arrowDark=arrow>=0 && darkIdle() && !(arrows&(1<<arrow)) && !(related?.on&&step%2===0);
+  el.disabled=!group&&arrow<0; el.classList.toggle('group',!!group||arrow>=0);
+  el.classList.toggle('on',on);el.classList.toggle('flashing',on);
+  el.classList.toggle('dim',dim);
+  el.classList.toggle('idle',arrowDark || (!!group&&darkIdle()&&!on));
+  el.classList.toggle('chosen',assigning&&rules[selected]?.key===head(key));
+  el.style.setProperty('--c',base);el.style.setProperty('--fg',ink(base));
+  if(rule){el.title=key+' · '+rule.name;el.setAttribute('aria-pressed',String(rule.on));el.setAttribute('aria-label',el.title)}
+  if(arrow>=0){el.title=key+' 方向灯待机';el.setAttribute('aria-label',el.title);el.setAttribute('aria-pressed',String(!!(arrows&(1<<arrow))))}
+ });
+ if(rules.some(r=>r.on))timeout=setTimeout(()=>{step++;draw()},Number(tempo.value));
+}
+function render(){
+ clearTimeout(timeout);step=0;
+ if(!darkIdle())arrows=15;
+ const invalid=baseColor.value==='#000000';
+ $('#baseHint').hidden=!invalid;
+ base=invalid?'#ffffff':baseColor.value;
+ $('#colorCode').textContent=baseColor.value.toUpperCase();
+ $('#baseControl .color').style.setProperty('--c',baseColor.value);
+ document.querySelectorAll('[data-arrow]').forEach((b,i)=>{
+  b.setAttribute('aria-pressed',String(!!(arrows&(1<<i))));
+  b.setAttribute('aria-label',b.dataset.arrow+' 待机灯');
+ });
+ $('#master').textContent=arrows?'全灭':'全亮';
+ const arrowHint=arrows===15?'关闭方向灯时，九键也会待机熄灭。':'同列有提醒时，方向灯跟着亮起。↑ 亮时 ↓ 也亮。';
+ $('#note').textContent='实物为单色闪烁。提醒不保存灯图。'+arrowHint+(darkIdle()&&count.value!=='3'?' 每列从下方亮起。':'');
+ const assigning=selected>=0,n=rules.filter(r=>r.on).length;
+ $('#label').textContent=assigning?'为「'+rules[selected].name+'」选择提醒列，已占用的列会互换':(n?'正在模拟 '+n+' 项提醒':(darkIdle()?'无提醒 · 右上九键熄灭':'无提醒 · 全键常亮'));
+ $('#cancel').hidden=!assigning;$('#board').classList.toggle('assign',assigning);
+ $('#all').textContent=n?'清空提醒':'模拟全部提醒';
+ draw();
+ controls.forEach(({toggle,pos,find},i)=>{
+  const r=rules[i];
+  find('.meaning').textContent='跟随提醒列时，'+r.key+' 打开 '+['Codex','飞书','微信'][i];
+  toggle.setAttribute('aria-checked',String(r.on));
+  find('.pos span').textContent=column(r.key).join(' · ');
+  pos.setAttribute('aria-label','更换'+r.name+'位置，当前为 '+r.key);pos.setAttribute('aria-pressed',String(selected===i))
+ });
+ try {localStorage.setItem(storageKey, JSON.stringify({rules,arrows,count:count.value,tempo:tempo.value,idle:idle.value,base:baseColor.value}));$('#saved').textContent='已保存到本机浏览器'}catch{$('#saved').textContent='仅本次预览有效'}
+}
+for(const el of [count,tempo,idle])el.onchange=render;
+baseColor.oninput=render;
+$('#all').onclick=()=>{const on=!rules.some(r=>r.on);rules.forEach(r=>r.on=on);selected=-1;render()};
+$('#reset').onclick=()=>{arrows=15;idle.value='off';baseColor.value='#ffffff';count.value='3';tempo.value='650';rules=defaults.map(r=>({...r}));selected=-1;render()};
+$('#cancel').onclick=()=>{selected=-1;render()};
+window.addEventListener('keydown',e=>{if(e.key==='Escape'&&selected>=0)$('#cancel').click()});
+render();
+</script>
+</html>

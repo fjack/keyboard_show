@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>local.keyboardshow.mk870</string>
+    <key>CFBundleExecutable</key><string>KeyboardShow</string>
+    <key>CFBundleName</key><string>Keyboard Show</string>
+    <key>CFBundleDisplayName</key><string>Keyboard Show</string>
+    <key>CFBundleIconFile</key><string>KeyboardShow</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleShortVersionString</key><string>1.2.1</string>
+    <key>CFBundleVersion</key><string>11</string>
+    <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSUIElement</key><true/>
+    <key>LSMultipleInstancesProhibited</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSAccessibilityUsageDescription</key><string>读取程序坞中飞书和微信的未读数字角标，不读取聊天窗口。</string>
+    <key>NSInputMonitoringUsageDescription</key><string>访问有线 MK870 的灯光接口。启用按键启动后，仅识别这把键盘的 PrtSc、ScrLk 和 Pause，不记录输入内容。</string>
+</dict>
+</plist>
