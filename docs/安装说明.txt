@@ -1,4 +1,4 @@
-Keyboard Show 1.2.3    by xiaoxin
+Keyboard Show 1.2.4    by xiaoxin
 
 供 Apple Silicon Mac 使用，最低部署版本 macOS 14。仅验证了 USB 有线 MK870，内部型号 1056，固件 2.01。
 

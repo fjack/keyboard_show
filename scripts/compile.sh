@@ -9,7 +9,8 @@ export CLANG_MODULE_CACHE_PATH="$PWD/.build/modules"
 export SWIFT_MODULE_CACHE_PATH="$PWD/.build/modules"
 args=(-swift-version 5 -target "$arch-apple-macosx14.0" -I "$build" -I Sources/KeyboardHID/include)
 if [[ "${KS_DEBUG:-0}" != 1 ]]; then args+=(-O); fi
-link=(-L "$build" -lMacSignals -lSignalCore -lsqlite3 -framework IOKit -framework Carbon -framework CoreFoundation "$build/HID.o")
+libraries=(-L "$build" -lMacSignals -lSignalCore -lsqlite3 -framework IOKit -framework Carbon -framework CoreFoundation)
+link=("${libraries[@]}" "$build/HID.o")
 case "${1:-all}" in
  core|all|checks|probe|app)
   clang -Wall -Wextra -Werror -O2 -I Sources/KeyboardHID/include -mmacosx-version-min=14.0 -c Sources/KeyboardHID/MK870.c -o "$build/HID.o"
@@ -26,7 +27,10 @@ esac
 case "${1:-all}" in
  all|checks)
     swiftc "${args[@]}" "${link[@]}" Tests/SignalCoreTests/*.swift -o "$build/ks-checks"
-    "$build/ks-checks";;
+    "$build/ks-checks"
+    # The controller test supplies its own HID routines. Never link the device driver here.
+    swiftc "${args[@]}" "${libraries[@]}" Sources/KeyboardShow/ShortcutController.swift Tests/ShortcutRecovery/main.swift -o "$build/ks-shortcut-checks"
+    "$build/ks-shortcut-checks";;
 esac
 case "${1:-all}" in
  all|app|ui)

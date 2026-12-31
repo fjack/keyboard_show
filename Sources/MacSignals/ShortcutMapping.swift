@@ -69,6 +69,7 @@ public final class ShortcutMapping {
     private let property = "UserKeyMapping" as CFString
     private let client:IOHIDEventSystemClient
     private var current:[UInt64:IOHIDServiceClient]=[:]
+    private var currentLocation:UInt32=0
     private var expected:[ShortcutPair]=[]
     private func requireUnprotectedInput() throws {
         if ks_secure() != 0 { throw DeviceProblem.secure }
@@ -146,18 +147,25 @@ public final class ShortcutMapping {
             }
         }
         current=targets
+        currentLocation=location
         expected=request
     }
     public func verify() throws {
         try requireUnprotectedInput()
-        for service in current.values {
+        for (id,service) in current {
             let actual=try pairs(service)
-            guard expected.allSatisfy({actual.contains($0)}) else {throw ShortcutMappingIssue.changed}
+            guard expected.allSatisfy({actual.contains($0)}) else {
+                // A retired HID service can read back as an empty map. Only
+                // reconnect if the original service itself has disappeared.
+                let available = try services(location:currentLocation)
+                guard available[id] != nil else { throw ShortcutMappingIssue.service }
+                throw ShortcutMappingIssue.changed
+            }
         }
     }
     public func restore() throws {
         try requireUnprotectedInput()
-        defer {current.removeAll();expected.removeAll()}
+        defer {current.removeAll();currentLocation=0;expected.removeAll()}
         guard let receipt=try store.shortcutReceipt() else {return}
         let targets=try services(location:receipt.location)
         for (id,own) in receipt.additions {

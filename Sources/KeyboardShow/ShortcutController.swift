@@ -22,10 +22,13 @@ import MacSignals
     private var observer:OpaquePointer?
     private var latch=LaunchLatch()
     private var connectedKeys=Set<LaunchKey>()
-    private var verifyAt = Date.distantPast
+    private let uptime: () -> TimeInterval
+    private var verifyAt: TimeInterval = 0
     private var until = Date.distantPast
     private var messageUntil = Date.distantPast
-    private var waitingForRetry=false
+    private enum Retry { case none, automatic, manual }
+    private var retryMode = Retry.none
+    private var retryDelay: TimeInterval = 3
     private var pendingCleanup=false
     private var inactive=false
     private var ending=false
@@ -38,6 +41,7 @@ import MacSignals
         return Set(LaunchKey.allCases.filter { preferences[$0] != .none })
     }
     var status:String {
+        if retryMode == .automatic && secure {return "安全输入结束后自动重试按键设置"}
         if !issue.isEmpty {return issue}
         if secure && pendingCleanup && !preferences.enabled {return "安全输入结束后自动应用按键设置"}
         if !preferences.enabled {return "未开启，三个键保留原有功能"}
@@ -47,10 +51,11 @@ import MacSignals
         if ready {return "已连接 MK870，单按即可打开或切换应用"}
         return "等待连接有线 MK870"
     }
-    var needsRetry: Bool { waitingForRetry && !sample }
-    init(store:LocalStore,snapshot:Bool){
+    var needsRetry: Bool { retryMode != .none && !sample }
+    init(store:LocalStore,snapshot:Bool,uptime:@escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }){
         self.store=store
         self.sample=snapshot
+        self.uptime=uptime
         if snapshot {
             preferences.enabled=true
             ready=true
@@ -89,8 +94,7 @@ import MacSignals
         if !value.enabled || wanted != connectedKeys {
             guard disconnect() else {return}
         }
-        waitingForRetry=false
-        issue=""
+        clearFailure()
         check(secure:ks_secure() != 0,force:true)
         if issue.isEmpty {
             if pendingCleanup {tell("已保存，安全输入结束后自动应用按键设置")}
@@ -99,8 +103,7 @@ import MacSignals
     }
     func retry() {
         guard !sample,!ending,!inactive,!secure,ks_secure()==0 else {return}
-        waitingForRetry=false
-        issue=""
+        clearFailure()
         guard disconnect() else {return}
         start(lights:lights)
     }
@@ -111,7 +114,7 @@ import MacSignals
     }
     func wake(){
         inactive=false
-        verifyAt = .distantPast
+        verifyAt = 0
         check(secure:ks_secure() != 0,force:true)
     }
     func shutdown() {
@@ -119,10 +122,26 @@ import MacSignals
         endTest()
         _=disconnect()
     }
-    private func fail(_ reason:String){
+    private func clearFailure(){
+        retryMode = .none
+        retryDelay = 3
+        if !issue.isEmpty {issue=""}
+    }
+    private func fail(_ reason:String,automatic:Bool = false){
+        // A failed cleanup (including another suspend) must never turn an
+        // external mapping conflict into permission to install again.
+        if automatic && retryMode == .manual {return}
         ready=false
+        retryMode = automatic ? .automatic : .manual
+        if automatic {
+            verifyAt = uptime() + retryDelay
+            retryDelay = min(30,retryDelay * 2)
+        }
         issue=reason
-        waitingForRetry=true
+    }
+    private func stopForReview(_ reason:String) {
+        fail(reason)
+        _=disconnect()
     }
     private func tell(_ text:String) {
         messageUntil=Date().addingTimeInterval(5)
@@ -141,6 +160,10 @@ import MacSignals
     private func cleanMappings() -> Bool {
         do {try mapping?.restore();pendingCleanup=false;return true}
         catch DeviceProblem.secure {return false}
+        catch ShortcutMappingIssue.service, ShortcutMappingIssue.rejected {
+            fail("暂时无法恢复亮度键，将自动重试。",automatic:true)
+            return false
+        }
         catch {fail("未能恢复两个亮度键，请接回原键盘并重试。");return false}
     }
     func check(secure nowSecure:Bool,force:Bool = false) {
@@ -155,13 +178,22 @@ import MacSignals
             objectWillChange.send()
             if let observer {ks_shortcut_protect(observer,secure ? 1 : 0)}
             if secure {endTest();return}
-            verifyAt = .distantPast
+            verifyAt = 0
         }
-        guard !secure,!inactive,!waitingForRetry else {return}
+        guard !secure,!inactive,retryMode != .manual else {return}
+        let tick = uptime()
+        if retryMode == .automatic {
+            guard force || tick >= verifyAt else {return}
+            // Rebuild the HID service client just as a manual retry would. Keep
+            // the existing preferences and finish any pending cleanup first.
+            mapping = ShortcutMapping(store:store)
+            retryMode = .none
+            issue = ""
+        }
         if pendingCleanup && !cleanMappings() {return}
         guard !wanted.isEmpty else {return}
-        guard force || now>=verifyAt else {return}
-        verifyAt=now.addingTimeInterval(3)
+        guard force || tick>=verifyAt else {return}
+        verifyAt=tick+3
         if let observer {
             let state = ks_shortcut_check(observer)
             if state == KS_SECURE {return}
@@ -169,7 +201,13 @@ import MacSignals
                 do {try mapping?.verify()}
                 catch DeviceProblem.secure {return}
                 catch {
-                    if disconnect(){fail("检测到其他键盘映射变化，已保留外部设置，请核对后重试。")}
+                    endTest()
+                    if (error as? ShortcutMappingIssue) == .service {
+                        guard disconnect() else {return}
+                        fail("MK870 亮度键服务暂未就绪，将自动重连。",automatic:true)
+                    } else {
+                        stopForReview("检测到其他键盘映射变化，已保留外部设置，请核对后重试。")
+                    }
                 }
                 return
             }
@@ -198,16 +236,22 @@ import MacSignals
             try mapping.install(location:ks_shortcut_location(pointer),for:wanted)
             try mapping.verify()
             connectedKeys=wanted
+            clearFailure()
             ready=true
-            issue=""
+        } catch DeviceProblem.secure {
+            _=disconnect()
+        } catch ShortcutMappingIssue.conflict {
+            stopForReview("ScrLk 或 Pause 已有自定义映射，已保留原设置。取消冲突绑定后重试。")
+        } catch ShortcutMappingIssue.service {
+            guard disconnect(), !pendingCleanup else {return}
+            fail("MK870 亮度键服务暂未就绪，将自动重连。",automatic:true)
+        } catch ShortcutMappingIssue.rejected, ShortcutMappingIssue.changed {
+            // Only during initial setup. A change to a working mapping above
+            // still requires review, so we don't fight another keyboard tool.
+            guard disconnect(), !pendingCleanup else {return}
+            fail("亮度键设置暂未生效，将自动重试。若持续失败，请检查输入监控。",automatic:true)
         } catch {
-            guard disconnect() else {return}
-            if (error as? DeviceProblem) == .secure || pendingCleanup {return}
-            if let problem=error as? ShortcutMappingIssue, problem == .conflict {
-                fail("ScrLk 或 Pause 已有自定义映射，已保留原设置。取消冲突绑定后重试。")
-            } else if ks_secure()==0 {
-                fail("系统未能为 MK870 单独处理亮度键。检查输入监控后重试。")
-            }
+            stopForReview("无法核对亮度键恢复记录，请检查后重试。")
         }
     }
     func beginTest(){
